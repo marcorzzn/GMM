@@ -24,61 +24,77 @@ export function buildCampaniaLandmark(
 
   const travertineMat = new THREE.MeshStandardMaterial({
     map: textures.travertine,
-    color: 0xf4eee0,
-    roughness: 0.72,
+    normalMap: textures.stoneNormal,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    color: 0xe9e0ce,
+    roughness: 0.78,
     metalness: 0.04,
   });
   const marbleMat = new THREE.MeshStandardMaterial({
-    color: 0xf7f3ea,
-    roughness: 0.48,
+    map: textures.travertine,
+    normalMap: textures.stoneNormal,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    color: 0xeee8db,
+    roughness: 0.56,
     metalness: 0.06,
   });
   const pipernoMat = new THREE.MeshStandardMaterial({
-    color: 0x5c5a57,
+    map: textures.fortressStone,
+    normalMap: textures.stoneNormal,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    color: 0x615d57,
     roughness: 0.88,
     metalness: 0.05,
   });
   const tuffMat = new THREE.MeshStandardMaterial({
     map: textures.fortressStone,
-    color: 0xdccaa8,
-    roughness: 0.86,
+    normalMap: textures.stoneNormal,
+    normalScale: new THREE.Vector2(1.1, 1.1),
+    color: 0xd1bd98,
+    roughness: 0.88,
     metalness: 0.04,
   });
   const terracottaWallMat = new THREE.MeshStandardMaterial({
     map: textures.terracottaFacade,
-    bumpMap: textures.facadeBump,
-    bumpScale: 0.14,
-    color: 0xf2dfd2,
-    roughness: 0.78,
+    normalMap: textures.facadeNormal,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    color: 0xead4c4,
+    roughness: 0.8,
     metalness: 0.04,
   });
   const limestoneWallMat = new THREE.MeshStandardMaterial({
     map: textures.limestoneFacade,
-    bumpMap: textures.facadeBump,
-    bumpScale: 0.14,
-    color: 0xf7f1e6,
-    roughness: 0.74,
+    normalMap: textures.facadeNormal,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    color: 0xefe7da,
+    roughness: 0.76,
     metalness: 0.04,
   });
-  const domeCopperMat = new THREE.MeshStandardMaterial({
-    color: 0x5f7a72,
-    roughness: 0.42,
-    metalness: 0.28,
+  const domeCopperMat = new THREE.MeshPhysicalMaterial({
+    color: 0x526e66,
+    roughness: 0.36,
+    metalness: 0.42,
+    clearcoat: 0.35,
   });
   const darkBronzeMat = new THREE.MeshStandardMaterial({
-    color: 0x3b443d,
-    roughness: 0.36,
-    metalness: 0.72,
+    color: 0x323b34,
+    roughness: 0.34,
+    metalness: 0.78,
   });
-  const waterPoolMat = new THREE.MeshStandardMaterial({
-    color: 0x1b7c9c,
-    roughness: 0.14,
-    metalness: 0.22,
+  const waterPoolMat = new THREE.MeshPhysicalMaterial({
+    color: 0x167494,
+    normalMap: textures.waterNormal,
+    normalScale: new THREE.Vector2(0.4, 0.4),
+    roughness: 0.12,
+    metalness: 0.25,
+    clearcoat: 0.9,
   });
   const capriWhiteMat = new THREE.MeshStandardMaterial({
     map: textures.capriFacade,
-    color: 0xffffff,
-    roughness: 0.75,
+    normalMap: textures.facadeNormal,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    color: 0xf8f5ee,
+    roughness: 0.76,
   });
 
   const add = (...meshes: THREE.Object3D[]) => {

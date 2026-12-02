@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { GmmAudio } from './audio';
+import {
+  CONTINUOUS_ANCHORS,
+  campaniaCoastZ,
+  getCampaniaContinuousDistrict,
+  isCampaniaWater,
+} from './campaniaWorld';
 import { buildCityLayout, buildCityLayoutFromOsm, type CityLayout } from './cityLayout';
 import { CAMPANIA_LANDMARK_TOUR, computeOsmGpsRoute } from './geoTransform';
 import {
@@ -258,12 +264,17 @@ export class GmmEngine {
   // Camera & Juice
   private camYaw = 0.25;
   private camPitch = -0.16;
-  private camDistMode = 1; // 0 close, 1 medium, 2 far
+  private camDistMode = 1; // 0 close, 1 wide, 2 hood/first-person
   private camPos = new THREE.Vector3();
   private camTarget = new THREE.Vector3();
   private trauma = 0;
   private hitstopTimer = 0;
   private titleAngle = 0;
+  private headlightsOn = false;
+  private stamina = 100;
+  private hornCooldown = 0;
+  private activeContinuousZoneId: OsmZoneId = 'napoli_centro';
+  private trafficRecycleAcc = 0;
 
   // Player jump / punch / progression state
   private coyoteTimer = 0;
@@ -506,6 +517,9 @@ export class GmmEngine {
   }
 
   private isPointInWater(x: number, z: number): boolean {
+    if (this.layout.isContinuousWorld) {
+      return isCampaniaWater(x, z);
+    }
     if (this.layout.coastMode === 'inland') return false;
     if (this.layout.coastMode === 'island') {
       const r = this.layout.islandRadius ?? 168;
@@ -515,16 +529,96 @@ export class GmmEngine {
   }
 
   private getZoneDistrict(x: number, z: number): string {
+    if (this.layout.isContinuousWorld) {
+      return getCampaniaContinuousDistrict(x, z).name;
+    }
     if (this.layout.zoneMeta.id === 'napoli_centro' && !this.layout.osmRoads) {
       return getDistrict(x, z);
     }
     return this.layout.zoneMeta.name;
   }
 
+  private getWorldBounds(): { halfX: number; minZ: number; maxZ: number } {
+    return {
+      halfX: (this.layout.worldHalfX ?? 210) - 12,
+      minZ: (this.layout.worldMinZ ?? -190) + 12,
+      maxZ: (this.layout.worldMaxZ ?? 225) - 12,
+    };
+  }
+
+  /**
+   * Seamless fast-travel inside the SINGLE continuous Campania open world — zero world reload!
+   * Moves the player (and current vehicle if driving) to the exact real-world district anchor
+   * and populates nearby ambient traffic & pedestrians around the destination.
+   */
+  private teleportToContinuousAnchor(zoneId: OsmZoneId): boolean {
+    const anchor = CONTINUOUS_ANCHORS[zoneId];
+    if (!anchor) return false;
+    if (!this.layout.isContinuousWorld) {
+      const continuousLayout = buildCityLayout(80121);
+      this.rebuildWorldWithLayout(continuousLayout);
+      this.osmStatus = 'cached';
+      this.onLayoutChange?.(this.layout);
+    }
+    const p = this.peds[0];
+    if (!p) return false;
+    const car = p.carId >= 0 ? this.getCarById(p.carId) : undefined;
+    const gy = Math.max(0, groundHeightAt(anchor.x, anchor.z));
+
+    if (car) {
+      car.x = anchor.x;
+      car.y = gy;
+      car.z = anchor.z;
+      car.yaw = anchor.yaw;
+      car.vx = 0;
+      car.vz = 0;
+      car.speed = 0;
+      this.syncCarVisual(car, 0.016);
+      p.x = car.x;
+      p.y = car.y;
+      p.z = car.z;
+      p.yaw = car.yaw;
+    } else {
+      p.x = anchor.x;
+      p.y = gy;
+      p.z = anchor.z;
+      p.vx = 0;
+      p.vz = 0;
+      p.vy = 0;
+      p.yaw = anchor.yaw;
+      this.syncPedVisual(p, 0.016);
+    }
+
+    this.camYaw = anchor.yaw;
+    this.camPitch = -0.14;
+    // Snap camera immediately behind destination anchor so there is zero sluggish cross-map fly-over!
+    const snapDist = car ? 8.5 : 4.2;
+    this.camPos.set(
+      anchor.x - Math.sin(anchor.yaw) * snapDist,
+      gy + (car ? 3.8 : 2.3),
+      anchor.z - Math.cos(anchor.yaw) * snapDist,
+    );
+    this.camTarget.set(
+      anchor.x + Math.sin(anchor.yaw) * 14,
+      gy + 1.8,
+      anchor.z + Math.cos(anchor.yaw) * 14,
+    );
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(this.camTarget);
+    this.activeContinuousZoneId = zoneId;
+    this.lastDistrict = getCampaniaContinuousDistrict(anchor.x, anchor.z).name;
+    this.recycleEntitiesAround(anchor.x, anchor.z, true);
+    this.showBigBanner(anchor.district.toUpperCase(), `PROVINCIA DI ${anchor.province.toUpperCase()}`, 2.6);
+    this.showToast(`Arrivo diretto: ${anchor.district} (Mondo Continuo Campania)`);
+    this.pushHudSnapshot();
+    return true;
+  }
+
   /**
    * Loads an OpenStreetMap geospatial map tile (Napoli, tutta la Provincia di Napoli,
-   * Caserta, tutta la Provincia di Caserta, e le Isole) and regenerates the 1:1 3D world.
-   * Preset switches render instantaneously; clicking "Aggiorna OSM Live" (forceLive=true)
+   * Caserta, tutta la Provincia di Caserta, e le Isole).
+   * In Continuous Campania World mode, preset zone selections perform an instant zero-reload
+   * GPS fast-travel inside the SAME seamless world! Clicking "Aggiorna OSM Live" (forceLive=true)
    * queries Overpass API directly for real-time OSM polygon updates.
    */
   public async loadOsmZone(zoneId: OsmZoneId, forceLive = false): Promise<void> {
@@ -533,7 +627,11 @@ export class GmmEngine {
     if (!zone) return;
 
     if (!forceLive) {
-      // Instant zero-latency 1:1 architectural blueprint switch (no Overpass network stall!)
+      if (CONTINUOUS_ANCHORS[zoneId]) {
+        this.teleportToContinuousAnchor(zoneId);
+        return;
+      }
+      // Fallback for non-anchored remote municipalities in NA/CE
       const tile = generateCuratedOsmTile(zone);
       const nextLayout = buildCityLayoutFromOsm(tile);
       this.rebuildWorldWithLayout(nextLayout);
@@ -644,16 +742,16 @@ export class GmmEngine {
       hemiInt = 1.1;
       fogHex = 0xcfe2f0;
     } else if (this.timeOfDay === 'notte') {
-      elevDeg = -4;
+      elevDeg = -8;
       azimDeg = 220;
-      turbidity = 2.0;
-      rayleigh = 0.25;
-      sunColor = 0x6f8ec9;
-      sunInt = 0.65;
-      hemiSky = 0x26395c;
-      hemiGnd = 0x1b2130;
-      hemiInt = 0.52;
-      fogHex = 0x141d2e;
+      turbidity = 1.6;
+      rayleigh = 0.12;
+      sunColor = 0x6f92d4;
+      sunInt = 0.58;
+      hemiSky = 0x1e3052;
+      hemiGnd = 0x141a26;
+      hemiInt = 0.48;
+      fogHex = 0x0c1322;
     }
 
     let fogMul = 0.85;
@@ -665,10 +763,14 @@ export class GmmEngine {
       fogMul = 2.1;
       turbidity += 5.5;
       sunInt *= 0.68;
-      fogHex = this.timeOfDay === 'notte' ? 0x111926 : 0x8b97a6;
+      fogHex = this.timeOfDay === 'notte' ? 0x0a101c : 0x8b97a6;
     }
 
-    if (uniforms) {
+    if (this.skyMesh) {
+      // Hide Rayleigh daylight sky dome at night to eliminate bright artificial horizon bands
+      this.skyMesh.visible = this.timeOfDay !== 'notte';
+    }
+    if (uniforms && this.timeOfDay !== 'notte') {
       uniforms['turbidity'].value = turbidity;
       uniforms['rayleigh'].value = rayleigh;
       uniforms['mieCoefficient'].value = this.weather === 'sereno' ? 0.0045 : 0.012;
@@ -685,6 +787,10 @@ export class GmmEngine {
     this.scene.background = new THREE.Color(fogHex);
     this.fog.color.setHex(fogHex);
     this.fog.density = GRAPHICS_PRESETS[this.graphicsPreset].fogDensity * fogMul;
+    if (this.world?.lampBulbMat) {
+      this.world.lampBulbMat.emissiveIntensity =
+        this.timeOfDay === 'notte' ? 3.2 : this.timeOfDay === 'giorno' ? 0.25 : 1.75;
+    }
     if (this.rainMesh) {
       this.rainMesh.visible = this.weather === 'pioggia';
     }
@@ -726,8 +832,19 @@ export class GmmEngine {
     const stop = CAMPANIA_LANDMARK_TOUR[safeIdx];
     this.tourActiveIndex = safeIdx;
     await this.loadOsmZone(stop.zoneId, false);
-    if (this.layout.landmarks.length > 0) {
-      this.navigateToLandmark(0);
+    const p = this.peds[0];
+    if (p && this.layout.landmarks.length > 0) {
+      // Route GPS to the closest hero landmark to the new anchor
+      let bestIdx = 0;
+      let bestD = Infinity;
+      this.layout.landmarks.forEach((lm, idx) => {
+        const d = distXZ(p.x, p.z, lm.x, lm.z);
+        if (d < bestD) {
+          bestD = d;
+          bestIdx = idx;
+        }
+      });
+      this.navigateToLandmark(bestIdx);
     }
     this.showToast(`Tour ${safeIdx + 1}/${CAMPANIA_LANDMARK_TOUR.length}: ${stop.title}`);
     this.pushHudSnapshot();
@@ -1044,17 +1161,42 @@ export class GmmEngine {
       visual: pVis,
     });
 
-    // Parked starter vehicles right by Piazza del Plebiscito (classic Vespa 150 + Utilitaria + Taxi Napoli!)
-    this.spawnCar('vespa', sp.x + 5.5, sp.z + 4.5, 0.35, 'parked', 0xc92a2a);
-    this.spawnCar('utilitaria', sp.x + 11.5, sp.z + 2.0, Math.PI * 0.5, 'parked', 0xe8e8e6);
-    this.spawnCar('taxi', sp.x - 10, sp.z - 8, 0, 'parked', 0xf4f5f7);
+    // Parked starter showcase right by Piazza del Plebiscito (Rosso Corsa Sportiva GT + Vespa 150 + Taxi + Berlina!)
+    this.spawnCar('sportiva', sp.x + 11.0, sp.z - 2.0, -Math.PI * 0.42, 'parked', 0xb81d24);
+    this.spawnCar('vespa', sp.x + 5.2, sp.z + 4.2, 0.35, 'parked', 0xc92a2a);
+    this.spawnCar('taxi', sp.x - 10, sp.z - 8, 0.15, 'parked', 0xf4f5f7);
+    this.spawnCar('utilitaria', sp.x + 16.5, sp.z + 6.5, Math.PI * 0.5, 'parked', 0xe8e8e6);
     this.spawnCar('berlina', -40, 122, Math.PI * 0.5, 'parked', 0x243b6b);
     this.spawnCar('vespa', -42, 64, 0.2, 'parked', 0x2a7ab0);
+    if (this.layout.isContinuousWorld) {
+      // Extra parked showcase cars at Maschio Angioino, Reggia di Caserta & Capri so every hub has ready wheels!
+      this.spawnCar('sportiva', 106, -900, Math.PI, 'parked', 0x1a3058);
+      this.spawnCar('vespa', 164, 388, 0.4, 'parked', 0x2a7ab0);
+      this.spawnCar('taxi', 166, 72, Math.PI * 0.5, 'parked', 0xf4f5f7);
+    }
 
-    // Ambient traffic along Napoli -> Caserta lanes
-    const trafficModels: CarModelId[] = ['utilitaria', 'berlina', 'vespa', 'furgone', 'suv', 'wagon', 'taxi'];
-    for (let i = 0; i < 24; i++) {
-      const lane = this.layout.lanes[(i * 7) % this.layout.lanes.length];
+    // Ambient traffic along Napoli <-> Caserta <-> Campi Flegrei <-> Vesuvio arterial lanes (including ANM R2 Bus & Sportiva GT!)
+    const trafficModels: CarModelId[] = [
+      'utilitaria',
+      'berlina',
+      'vespa',
+      'taxi',
+      'bus',
+      'suv',
+      'sportiva',
+      'furgone',
+      'wagon',
+      'utilitaria',
+      'vespa',
+      'berlina',
+    ];
+    const nearLanes = this.layout.lanes.filter(
+      (ln) => distXZ((ln.ax + ln.bx) * 0.5, (ln.az + ln.bz) * 0.5, sp.x, sp.z) < 260,
+    );
+    const spawnLanes = nearLanes.length >= 8 ? nearLanes : this.layout.lanes;
+    for (let i = 0; i < 34; i++) {
+      const lane = spawnLanes[(i * 3) % spawnLanes.length];
+      if (!lane) continue;
       const t = 0.2 + ((i * 0.37) % 0.65);
       const cx = lane.ax + lane.dx * lane.len * t;
       const cz = lane.az + lane.dz * lane.len * t;
@@ -1069,9 +1211,11 @@ export class GmmEngine {
       this.spawnPed('civ', shop.insideX, shop.insideZ, shop.yaw, false, shop.id);
     }
 
-    // Ambient Neapolitan pedestrians strolling sidewalks
-    for (let i = 0; i < 30; i++) {
-      const node = this.layout.walkNodes[(i * 3) % this.layout.walkNodes.length];
+    // Ambient Neapolitan pedestrians strolling sidewalks near the player
+    const nearNodes = this.layout.walkNodes.filter((n) => distXZ(n.x, n.z, sp.x, sp.z) < 180);
+    const spawnNodes = nearNodes.length >= 10 ? nearNodes : this.layout.walkNodes;
+    for (let i = 0; i < 42; i++) {
+      const node = spawnNodes[(i * 2) % spawnNodes.length];
       if (!node) continue;
       const px = node.x + ((i % 3) - 1) * 1.4;
       const pz = node.z + (((i + 1) % 3) - 1) * 1.4;
@@ -1148,13 +1292,17 @@ export class GmmEngine {
       paintOverride ??
       (model === 'taxi'
         ? 0xf4f5f7
-        : model === 'polizia'
-          ? 0x2c82c9
-          : model === 'carabinieri'
-            ? 0x162238
-            : model === 'vespa'
-              ? VESPA_PAINTS[this.nextCarId % VESPA_PAINTS.length]
-              : CIV_PAINTS[this.nextCarId % CIV_PAINTS.length]);
+        : model === 'bus'
+          ? 0xd65b28
+          : model === 'sportiva'
+            ? [0xb81d24, 0xd49c1a, 0x1c3c6e, 0xe4e5e8][this.nextCarId % 4]
+            : model === 'polizia'
+              ? 0x2c82c9
+              : model === 'carabinieri'
+                ? 0x162238
+                : model === 'vespa'
+                  ? VESPA_PAINTS[this.nextCarId % VESPA_PAINTS.length]
+                  : CIV_PAINTS[this.nextCarId % CIV_PAINTS.length]);
 
     const visual = createCarVisual(model, paintHex);
     const y = Math.max(0, groundHeightAt(x, z));
@@ -1224,7 +1372,7 @@ export class GmmEngine {
     const skin = skinPal[id % skinPal.length];
     const hair = hairPal[id % hairPal.length];
 
-    const visual = createPedVisual(shirt, pants, skin, hair, swat ? 'swat' : kind);
+    const visual = createPedVisual(shirt, pants, skin, hair, swat ? 'swat' : kind, id);
     const y = Math.max(0, groundHeightAt(x, z));
     visual.group.position.set(x, y, z);
     visual.group.rotation.y = yaw;
@@ -1569,8 +1717,10 @@ export class GmmEngine {
     const dt = Math.min(rawDt, 0.05); // Clamped dt <= 0.05s
     this.fpsEstimate = this.fpsEstimate * 0.9 + (1 / rawDt) * 0.1;
 
-    // Animate Golfo di Napoli sea waves + gently bob wooden gozzi boats
+    // Animate Golfo di Napoli sea waves (normal + bump) + gently bob wooden gozzi boats
     if (GRAPHICS_PRESETS[this.graphicsPreset].waterWaves) {
+      this.textures.waterNormal.offset.x = (this.textures.waterNormal.offset.x + dt * 0.022) % 1;
+      this.textures.waterNormal.offset.y = (this.textures.waterNormal.offset.y + dt * 0.015) % 1;
       this.textures.waterBump.offset.x = (this.textures.waterBump.offset.x + dt * 0.025) % 1;
       this.textures.waterBump.offset.y = (this.textures.waterBump.offset.y + dt * 0.018) % 1;
       const waveT = now * 0.0014;
@@ -1579,6 +1729,13 @@ export class GmmEngine {
         b.group.rotation.z = Math.sin(waveT * 0.85 + b.phase) * 0.045;
         b.group.rotation.x = Math.cos(waveT * 0.65 + b.phase) * 0.03;
       }
+    }
+
+    // Cycle working street intersection traffic lights every 7.5 seconds
+    if (this.world.trafficRedMat && this.world.trafficGreenMat) {
+      const greenPhase = Math.floor(now * 0.000133) % 2 === 0;
+      this.world.trafficGreenMat.emissiveIntensity = greenPhase ? 2.4 : 0.12;
+      this.world.trafficRedMat.emissiveIntensity = greenPhase ? 0.12 : 2.4;
     }
 
     // Animate light Mediterranean rain streaks around player/camera when weather === 'pioggia'
@@ -1651,19 +1808,38 @@ export class GmmEngine {
 
   private updateTitleCamera(dt: number): void {
     this.titleAngle += dt * 0.1;
-    const zoneId = this.layout.zoneMeta.id;
+    const zoneId = this.layout.isContinuousWorld ? this.activeContinuousZoneId : this.layout.zoneMeta.id;
     const hero = this.layout.landmarks[0];
 
     if (zoneId === 'napoli_centro') {
       // Unobstructed postcard vista across Piazza del Plebiscito framing the
-      // Basilica di S. Francesco di Paola Doric colonnade, twin domes & equestrian statues
-      // cleanly in the right two-thirds (zero foreground building obstruction!)
-      const sway = Math.sin(this.titleAngle) * 9;
+      // Basilica di S. Francesco di Paola Doric colonnade, twin domes, clearcoat Sportiva GT & Vespa
+      const sway = Math.sin(this.titleAngle) * 8;
       const cx = 36 + Math.cos(this.titleAngle * 0.6) * 5;
       const cz = 18 + sway;
-      const cy = 13.5 + Math.sin(this.titleAngle * 0.5) * 1.8;
+      const cy = 12.8 + Math.sin(this.titleAngle * 0.5) * 1.6;
       this.camera.position.set(cx, cy, cz);
-      this.camera.lookAt(-36, 12, -16);
+      this.camera.lookAt(-36, 11.5, -14);
+      return;
+    }
+
+    if (this.layout.isContinuousWorld && CONTINUOUS_ANCHORS[zoneId]) {
+      const anc = CONTINUOUS_ANCHORS[zoneId];
+      // Find closest hero landmark to this continuous anchor
+      let targetX = anc.x;
+      let targetZ = anc.z;
+      let bestD = 260;
+      for (const lm of this.layout.landmarks) {
+        const d = distXZ(anc.x, anc.z, lm.x, lm.z);
+        if (d < bestD) {
+          bestD = d;
+          targetX = lm.x;
+          targetZ = lm.z;
+        }
+      }
+      const sway = Math.sin(this.titleAngle) * 16;
+      this.camera.position.set(anc.x + sway * 0.5, 18 + Math.sin(this.titleAngle * 0.5) * 2.5, anc.z + 28);
+      this.camera.lookAt(targetX, 11, targetZ);
       return;
     }
 
@@ -1725,6 +1901,13 @@ export class GmmEngine {
     if (this.justPressed.has('KeyV')) {
       this.camDistMode = (this.camDistMode + 1) % 3;
       this.audio.play('ui', 0.35, 1.1);
+      const camLabel = this.camDistMode === 0 ? 'Ravvicinata' : this.camDistMode === 1 ? 'Panoramica' : 'Cofano / 1ª Persona';
+      this.showToast(`Telecamera: ${camLabel}`, 1.8);
+    }
+    if (this.justPressed.has('KeyL')) {
+      this.headlightsOn = !this.headlightsOn;
+      this.audio.play('ui', 0.35, this.headlightsOn ? 1.25 : 0.85);
+      this.showToast(this.headlightsOn ? 'Fari veicoli: ACCESI' : 'Fari veicoli: AUTO', 1.8);
     }
     if (this.justPressed.has('Tab')) this.toggleRadio();
 
@@ -1751,16 +1934,30 @@ export class GmmEngine {
     this.stepMissions(dt);
     this.stepSideJobs(dt);
 
-    // District change banner
+    // Seamless district / comune arrival banner as you explore across Campania!
     const p = this.peds[0];
     const px = p.carId >= 0 ? this.getCarById(p.carId)?.x ?? p.x : p.x;
     const pz = p.carId >= 0 ? this.getCarById(p.carId)?.z ?? p.z : p.z;
     const dist = this.getZoneDistrict(px, pz);
     if (dist !== this.lastDistrict) {
+      const hadPrev = this.lastDistrict.length > 0;
       this.lastDistrict = dist;
+      if (hadPrev && this.gameTime > 2.5 && !this.bigBanner) {
+        const prov = this.layout.isContinuousWorld
+          ? `PROVINCIA DI ${getCampaniaContinuousDistrict(px, pz).province.toUpperCase()}`
+          : this.layout.zoneMeta.province.toUpperCase();
+        this.showBigBanner(dist.toUpperCase(), prov, 2.4);
+      }
     }
 
-    // Continuous audio update (engine, horn, siren)
+    // Periodically keep ambient traffic & pedestrians populated near the player across the 1.5km world
+    this.trafficRecycleAcc += dt;
+    if (this.layout.isContinuousWorld && this.trafficRecycleAcc >= 1.8) {
+      this.trafficRecycleAcc = 0;
+      this.recycleEntitiesAround(px, pz, false);
+    }
+
+    // Continuous spatial audio update (engine gearbox, tire drift, sea surf, rain, horn, siren)
     const car = p.carId >= 0 ? this.getCarById(p.carId) : undefined;
     let sirenInt = 0;
     if (this.heat > 0) {
@@ -1774,15 +1971,102 @@ export class GmmEngine {
       sirenInt = clamp(1 - nearestCopD / 115, 0, 1);
     }
     if (car?.siren) sirenInt = Math.max(sirenInt, 0.7);
+
+    // Horn reacts with nearby pedestrians!
+    this.hornCooldown = Math.max(0, this.hornCooldown - dt);
+    const hornHeld = Boolean(car) && this.keys.has('KeyH');
+    if (hornHeld && this.hornCooldown <= 0) {
+      this.hornCooldown = 1.6;
+      for (let i = 1; i < this.peds.length; i++) {
+        const ped = this.peds[i];
+        if (ped.kind === 'civ' && ped.state === 'walk' && distXZ(ped.x, ped.z, px, pz) < 16) {
+          this.audio.play('v_watch', 0.45, 0.95 + Math.random() * 0.12);
+          break;
+        }
+      }
+    }
+
+    const coastDist = this.layout.isContinuousWorld
+      ? Math.max(0, campaniaCoastZ(px) - pz)
+      : this.layout.coastMode === 'inland'
+        ? 400
+        : Math.max(0, 145 - pz);
+    const seaProximity = clamp(1 - coastDist / 260, 0, 1);
+    const rainIntensity = this.weather === 'pioggia' ? 1 : 0;
+
+    let driftSlip = 0;
+    if (car) {
+      const sp = Math.hypot(car.vx, car.vz);
+      if (sp > 6.5) {
+        const lateral = Math.abs(car.vx * Math.cos(car.yaw) - car.vz * Math.sin(car.yaw));
+        driftSlip = clamp((lateral - 1.6) / 6.5 + (this.keys.has('Space') && sp > 7 ? 0.55 : 0), 0, 1);
+      }
+    }
+
     this.audio.updateContinuous(
       dt,
       true,
       Boolean(car),
       car ? Math.abs(car.speed) / CAR_SPECS[car.model].maxSpeed : 0,
       car?.model === 'vespa',
-      this.keys.has('KeyH'),
+      hornHeld,
       sirenInt,
+      {
+        seaProximity,
+        rainIntensity,
+        driftSlip,
+        isBus: car?.model === 'bus',
+        isSport: car?.model === 'sportiva',
+      },
     );
+  }
+
+  private recycleEntitiesAround(px: number, pz: number, forceAll: boolean): void {
+    const nearLanes = this.layout.lanes.filter((ln) => {
+      const mx = (ln.ax + ln.bx) * 0.5;
+      const mz = (ln.az + ln.bz) * 0.5;
+      const d = distXZ(mx, mz, px, pz);
+      return d > 42 && d < 220;
+    });
+    if (nearLanes.length > 0) {
+      let laneCursor = 0;
+      for (const c of this.cars) {
+        if (c.ai !== 'traffic' || c.driverId === 0) continue;
+        const d = distXZ(c.x, c.z, px, pz);
+        if (forceAll || d > 275) {
+          const ln = nearLanes[laneCursor++ % nearLanes.length];
+          const t = 0.25 + ((c.id * 0.31) % 0.55);
+          c.x = ln.ax + ln.dx * ln.len * t;
+          c.z = ln.az + ln.dz * ln.len * t;
+          c.y = Math.max(0, groundHeightAt(c.x, c.z));
+          c.yaw = Math.atan2(ln.dx, ln.dz);
+          c.laneId = ln.id;
+          c.speed = ln.speed * 0.55;
+          c.vx = Math.sin(c.yaw) * c.speed;
+          c.vz = Math.cos(c.yaw) * c.speed;
+        }
+      }
+    }
+
+    const nearNodes = this.layout.walkNodes.filter((n) => {
+      const d = distXZ(n.x, n.z, px, pz);
+      return d > 24 && d < 125;
+    });
+    if (nearNodes.length > 0) {
+      let nodeCursor = 0;
+      for (let i = 1; i < this.peds.length; i++) {
+        const ped = this.peds[i];
+        if (ped.kind !== 'civ' || ped.shopId >= 0 || ped.state !== 'walk') continue;
+        if (forceAll || distXZ(ped.x, ped.z, px, pz) > 155) {
+          const n = nearNodes[nodeCursor++ % nearNodes.length];
+          ped.x = n.x + ((ped.id % 3) - 1) * 1.2;
+          ped.z = n.z + (((ped.id + 1) % 3) - 1) * 1.2;
+          ped.y = Math.max(0, groundHeightAt(ped.x, ped.z));
+          ped.nodeId = n.id;
+          ped.nextNodeId = n.neighbors.length > 0 ? n.neighbors[0] : n.id;
+        }
+      }
+    }
   }
 
   private stepPlayer(dt: number): void {
@@ -1881,8 +2165,18 @@ export class GmmEngine {
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mx -= 1;
 
     p.aiming = this.mouseRight && p.weapon !== 0 && p.reloadTimer <= 0;
-    const sprint = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && !p.aiming && !p.crouching;
-    const maxSpeed = p.crouching ? 2.6 : p.aiming ? 3.2 : sprint ? 7.6 : 4.8;
+    const wantSprint =
+      (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) &&
+      !p.aiming &&
+      !p.crouching &&
+      (mx !== 0 || mz !== 0);
+    const sprint = wantSprint && this.stamina > 2;
+    if (sprint) {
+      this.stamina = Math.max(0, this.stamina - dt * 19);
+    } else {
+      this.stamina = Math.min(100, this.stamina + dt * (mx === 0 && mz === 0 ? 22 : 11));
+    }
+    const maxSpeed = p.crouching ? 2.6 : p.aiming ? 3.2 : sprint ? 7.8 : 4.8;
 
     const fwdX = Math.sin(this.camYaw);
     const fwdZ = Math.cos(this.camYaw);
@@ -1935,9 +2229,10 @@ export class GmmEngine {
       p.vz *= -0.2;
     }
 
-    // Clamp to outer Naples-Caserta natural perimeter
-    p.x = clamp(p.x, -205, 198);
-    p.z = clamp(p.z, -182, 222);
+    // Clamp to outer Campania continuous open-world perimeter
+    const bounds = this.getWorldBounds();
+    p.x = clamp(p.x, -bounds.halfX, bounds.halfX);
+    p.z = clamp(p.z, bounds.minZ, bounds.maxZ);
 
     // Building & car collision pushout
     const pushed = resolveCircleBoxes(p.x, p.z, 0.45, this.layout.boxes);
@@ -2450,6 +2745,13 @@ export class GmmEngine {
       : car.steer * speedFactor * 0.065;
     car.pitchTilt += (targetPitch - car.pitchTilt) * (1 - Math.exp(-9 * dt));
     car.rollTilt += (targetRoll - car.rollTilt) * (1 - Math.exp(-9 * dt));
+
+    // Tire smoke particles on handbrake drift or hard high-speed cornering
+    if ((handbrake || Math.abs(car.steer) > 0.72) && Math.abs(forwardSpeed) > 8.5 && Math.random() < dt * 26) {
+      const rearX = car.x - newFwdX * (spec.length * 0.36);
+      const rearZ = car.z - newFwdZ * (spec.length * 0.36);
+      this.spawnParticles(rearX, car.y + 0.16, rearZ, 2, 0xd8dce2, 1.4, 0.24, 0.45, -0.7);
+    }
   }
 
   private stepCars(dt: number): void {
@@ -2502,8 +2804,9 @@ export class GmmEngine {
             c.vz *= 0.25;
             c.speed *= 0.25;
           }
-          c.x = clamp(pushed.x, -202, 196);
-          c.z = clamp(pushed.z, -180, 218);
+          const bounds = this.getWorldBounds();
+          c.x = clamp(pushed.x, -bounds.halfX, bounds.halfX);
+          c.z = clamp(pushed.z, bounds.minZ, bounds.maxZ);
           c.y = Math.max(0, groundHeightAt(c.x, c.z));
         }
 
@@ -2678,10 +2981,36 @@ export class GmmEngine {
     v.bodyGroup.rotation.x = c.pitchTilt;
     v.bodyGroup.rotation.z = c.rollTilt;
 
-    // Spin wheels proportionally to forward distance
+    // Spin wheels proportionally to forward distance & turn front wheel steering pivots
     c.wheelSpin += c.speed * dt * 2.8;
     for (const w of v.wheels) {
       w.rotation.x = c.wheelSpin;
+    }
+    if (v.frontWheelPivots) {
+      const steerAngle = clamp(c.steer * 0.42, -0.45, 0.45);
+      for (const piv of v.frontWheelPivots) {
+        piv.rotation.y = steerAngle;
+      }
+    }
+
+    // Headlight ground cones & lens emissive glow (active at night/tramonto or when toggled with [L])
+    const wantBeams =
+      c.ai !== 'wreck' &&
+      (this.headlightsOn || this.timeOfDay === 'notte' || this.timeOfDay === 'tramonto') &&
+      (c.driverId === 0 || c.ai === 'traffic' || c.ai === 'cop');
+    if (v.headlightBeams) {
+      v.headlightBeams.visible = wantBeams;
+    }
+    if (v.headlights) {
+      v.headlights.emissiveIntensity = wantBeams ? 2.2 : 0.7;
+    }
+
+    // Dynamic brake light intensity when player brakes or traffic stops
+    if (v.taillights) {
+      const isBraking =
+        (c.driverId === 0 && (this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.keys.has('Space'))) ||
+        (c.ai === 'traffic' && Math.abs(c.speed) < 0.8);
+      v.taillights.emissiveIntensity = isBraking ? 2.4 : wantBeams ? 1.15 : 0.45;
     }
 
     // Flashing Italian police LED lightbars!
@@ -3103,22 +3432,48 @@ export class GmmEngine {
     v.bodyPivot.position.y = ped.crouching ? -0.35 : 0;
 
     const spd = Math.hypot(ped.vx, ped.vz);
-    const swing = spd > 0.25 ? Math.sin(ped.gaitPhase) * clamp(spd / 5.5, 0.25, 0.85) : 0;
+    const strideAmp = spd > 0.25 ? clamp(spd / 5.5, 0.24, 0.88) : 0;
+    const swing = strideAmp > 0 ? Math.sin(ped.gaitPhase) * strideAmp : 0;
     v.legL.rotation.x = swing;
     v.legR.rotation.x = -swing;
+
+    // Articulated knee bend on stride lift + natural torso forward lean & breathing!
+    if (v.shinL && v.shinR) {
+      v.shinL.rotation.x = strideAmp > 0 ? Math.max(0, -Math.cos(ped.gaitPhase)) * strideAmp * 0.9 : 0;
+      v.shinR.rotation.x = strideAmp > 0 ? Math.max(0, Math.cos(ped.gaitPhase)) * strideAmp * 0.9 : 0;
+    }
+    if (v.torsoGroup) {
+      v.torsoGroup.rotation.x = ped.crouching ? 0.26 : spd > 5.2 ? 0.14 : spd > 0.25 ? 0.05 : 0;
+      v.torsoGroup.position.y =
+        0.95 + (spd > 0.25 ? Math.abs(Math.sin(ped.gaitPhase)) * 0.035 : Math.sin(this.gameTime * 2.2 + ped.id) * 0.008);
+    }
 
     if (ped.state === 'hands_up') {
       v.armL.rotation.x = -Math.PI * 0.88;
       v.armR.rotation.x = -Math.PI * 0.88;
+      if (v.forearmL && v.forearmR) {
+        v.forearmL.rotation.x = -0.35;
+        v.forearmR.rotation.x = -0.35;
+      }
     } else if (ped.aiming) {
       v.armR.rotation.x = -Math.PI * 0.5;
       v.armL.rotation.x = -Math.PI * 0.32;
+      if (v.forearmL && v.forearmR) {
+        v.forearmR.rotation.x = -0.12;
+        v.forearmL.rotation.x = -0.45;
+      }
     } else if (ped.state === 'calling') {
-      v.armR.rotation.x = -Math.PI * 0.75;
+      v.armR.rotation.x = -Math.PI * 0.72;
       v.armL.rotation.x = 0;
+      if (v.forearmR) v.forearmR.rotation.x = -0.95;
     } else {
-      v.armL.rotation.x = -swing * 0.7;
-      v.armR.rotation.x = swing * 0.7;
+      v.armL.rotation.x = -swing * 0.72;
+      v.armR.rotation.x = swing * 0.72;
+      if (v.forearmL && v.forearmR) {
+        const elbow = spd > 5.2 ? -0.82 : spd > 0.25 ? -0.32 : -0.14;
+        v.forearmL.rotation.x = elbow - Math.max(0, -swing) * 0.3;
+        v.forearmR.rotation.x = elbow - Math.max(0, swing) * 0.3;
+      }
     }
     void dt;
   }
@@ -3657,27 +4012,38 @@ export class GmmEngine {
     const distTable = [3.6, 5.2, 7.4];
 
     if (car) {
-      // Smoothly align camera behind moving vehicle when user isn't dragging mouse
-      const speed = Math.abs(car.speed);
-      if (!this.isDraggingLook && !this.pointerLocked && speed > 1.5) {
-        const targetYaw = car.speed < -2 ? car.yaw + Math.PI : car.yaw;
-        this.camYaw += angleDiff(this.camYaw, targetYaw) * (1 - Math.exp(-3.6 * dt));
-      }
       const sp = CAR_SPECS[car.model];
-      const dist = (sp.length * 0.6 + distTable[this.camDistMode]) * (sp.isMoto ? 0.78 : 1.0);
-      const lookX = car.x;
-      const lookY = car.y + sp.height * 0.75 + 0.4;
-      const lookZ = car.z;
-      const desiredX = lookX - Math.sin(this.camYaw) * dist;
-      const desiredY = lookY + 2.3 + Math.min(1.1, speed * 0.03);
-      const desiredZ = lookZ - Math.cos(this.camYaw) * dist;
+      const speed = Math.abs(car.speed);
+      if (this.camDistMode === 2) {
+        // Immersive Hood / First-Person Cockpit Driving Camera!
+        const hoodDist = sp.length * 0.18;
+        const hoodY = car.y + sp.height * 0.82 + 0.14;
+        const fwdX = Math.sin(car.yaw);
+        const fwdZ = Math.cos(car.yaw);
+        this.camPos.set(car.x + fwdX * hoodDist, hoodY, car.z + fwdZ * hoodDist);
+        this.camTarget.set(car.x + fwdX * 26, hoodY - 0.15, car.z + fwdZ * 26);
+        this.camYaw = car.yaw;
+      } else {
+        // Smoothly align camera behind moving vehicle when user isn't dragging mouse
+        if (!this.isDraggingLook && !this.pointerLocked && speed > 1.5) {
+          const targetYaw = car.speed < -2 ? car.yaw + Math.PI : car.yaw;
+          this.camYaw += angleDiff(this.camYaw, targetYaw) * (1 - Math.exp(-3.6 * dt));
+        }
+        const dist = (sp.length * 0.6 + distTable[this.camDistMode]) * (sp.isMoto ? 0.78 : 1.0);
+        const lookX = car.x;
+        const lookY = car.y + sp.height * 0.75 + 0.4;
+        const lookZ = car.z;
+        const desiredX = lookX - Math.sin(this.camYaw) * dist;
+        const desiredY = lookY + 2.3 + Math.min(1.1, speed * 0.03);
+        const desiredZ = lookZ - Math.cos(this.camYaw) * dist;
 
-      const damp = 1 - Math.exp(-7.5 * dt);
-      this.camPos.x += (desiredX - this.camPos.x) * damp;
-      this.camPos.y += (desiredY - this.camPos.y) * damp;
-      this.camPos.z += (desiredZ - this.camPos.z) * damp;
-      this.camTarget.set(lookX + Math.sin(car.yaw) * 2.5, lookY, lookZ + Math.cos(car.yaw) * 2.5);
-      const targetFov = 60 + clamp(speed / 36, 0, 1) * 14;
+        const damp = 1 - Math.exp(-7.5 * dt);
+        this.camPos.x += (desiredX - this.camPos.x) * damp;
+        this.camPos.y += (desiredY - this.camPos.y) * damp;
+        this.camPos.z += (desiredZ - this.camPos.z) * damp;
+        this.camTarget.set(lookX + Math.sin(car.yaw) * 2.5, lookY, lookZ + Math.cos(car.yaw) * 2.5);
+      }
+      const targetFov = (this.camDistMode === 2 ? 68 : 60) + clamp(speed / 36, 0, 1) * 14;
       this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-6 * dt));
       this.camera.updateProjectionMatrix();
     } else {
@@ -3838,10 +4204,15 @@ export class GmmEngine {
     const spec = WEAPONS[p.weapon];
     const nearCar = !car && Boolean(this.findNearestCar(p.x, p.z, 4.4));
 
+    const dynDist = this.layout.isContinuousWorld ? getCampaniaContinuousDistrict(px, pz) : null;
+    const cameraModeLabel =
+      this.camDistMode === 0 ? 'Ravvicinata' : this.camDistMode === 1 ? 'Panoramica' : 'Cofano 1ªP';
+
     this.onHudUpdate({
       mode: this.mode,
       health: Math.round(p.health),
       armor: Math.round(p.armor),
+      stamina: Math.round(this.stamina),
       cash: Math.round(this.cash),
       heat: this.heat,
       heatSearch: Math.max(0, this.heatSearch),
@@ -3860,14 +4231,16 @@ export class GmmEngine {
       carSpeedKmh: car ? Math.round(Math.abs(car.speed) * 3.6) : 0,
       carHealthPct: car ? Math.round(clamp(car.health / 10, 0, 100)) : 100,
       carOnFire: Boolean(car && car.health < 160 && car.health > 0),
+      headlightsOn: this.headlightsOn || this.timeOfDay === 'notte' || this.timeOfDay === 'tramonto',
+      cameraModeLabel,
       nearCarPrompt: nearCar,
-      district: this.getZoneDistrict(px, pz),
+      district: dynDist ? dynDist.name : this.getZoneDistrict(px, pz),
       currentStreet: findNearestStreetName(
         px,
         pz,
         this.layout.osmRoads,
         this.layout.plazas,
-        this.layout.zoneMeta.shortLabel,
+        dynDist ? dynDist.name : this.layout.zoneMeta.shortLabel,
       ),
       objective: this.objective,
       bigBanner: this.gameTime < this.bigBannerUntil ? this.bigBanner : '',
@@ -3897,11 +4270,13 @@ export class GmmEngine {
       totalStashes: this.layout.stashes.length,
       endFee: this.endFee,
       fpsEstimate: Math.round(this.fpsEstimate),
-      zoneId: this.layout.zoneMeta.id,
-      zoneName: this.layout.zoneMeta.name,
-      zoneProvince: this.layout.zoneMeta.province,
+      zoneId: this.layout.isContinuousWorld ? this.activeContinuousZoneId : this.layout.zoneMeta.id,
+      zoneName: dynDist ? dynDist.name : this.layout.zoneMeta.name,
+      zoneProvince: dynDist ? dynDist.province : this.layout.zoneMeta.province,
       osmStatus: this.osmStatus,
-      osmTileLabel: `z${this.layout.zoneMeta.tileCoord.z}/${this.layout.zoneMeta.tileCoord.x}/${this.layout.zoneMeta.tileCoord.y}`,
+      osmTileLabel: this.layout.isContinuousWorld
+        ? 'MONDO CONTINUO CAMPANIA'
+        : `z${this.layout.zoneMeta.tileCoord.z}/${this.layout.zoneMeta.tileCoord.x}/${this.layout.zoneMeta.tileCoord.y}`,
       osmStreetCount: this.layout.osmStats.streets,
       osmBuildingCount: this.layout.osmStats.buildings,
       osmPoiCount: this.layout.osmStats.pois,
@@ -3909,6 +4284,7 @@ export class GmmEngine {
       weather: this.weather,
       gpsRoute: this.gpsRoute,
       tourActiveIndex: this.tourActiveIndex,
+      continuousWorld: Boolean(this.layout.isContinuousWorld),
     });
   }
 

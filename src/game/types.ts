@@ -36,11 +36,13 @@ export interface WeaponSpec {
 export type CarModelId =
   | 'utilitaria'
   | 'berlina'
+  | 'sportiva'
   | 'vespa'
   | 'furgone'
   | 'suv'
   | 'wagon'
   | 'taxi'
+  | 'bus'
   | 'polizia'
   | 'carabinieri';
 
@@ -329,4 +331,8 @@ export interface HudSnapshot {
   weather: WeatherKind;
   gpsRoute: GpsRoute | null;
   tourActiveIndex: number;
+  stamina: number;
+  headlightsOn: boolean;
+  cameraModeLabel: string;
+  continuousWorld: boolean;
 }

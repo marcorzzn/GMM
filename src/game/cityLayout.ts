@@ -1,6 +1,9 @@
 import {
-  CAMPANIA_OSM_ZONES,
-  generateCuratedOsmTile,
+  buildContinuousCampaniaTile,
+  campaniaCoastZ,
+  isCampaniaWater,
+} from './campaniaWorld';
+import {
   type OsmBuilding,
   type OsmPark,
   type OsmParsedTile,
@@ -120,6 +123,10 @@ export interface CityLayout {
     buildings: number;
     pois: number;
   };
+  isContinuousWorld?: boolean;
+  worldHalfX?: number;
+  worldMinZ?: number;
+  worldMaxZ?: number;
 }
 
 function seededRandom(seed: number): () => number {
@@ -133,28 +140,35 @@ function seededRandom(seed: number): () => number {
 }
 
 /**
- * Default flagship startup layout: 1:1 Napoli Piazza del Plebiscito, Palazzo Reale,
- * Basilica di San Francesco di Paola, Via Toledo, Lungomare Via Partenope, Castel dell'Ovo,
- * and Maschio Angioino — generated through the unified 1:1 OpenStreetMap pipeline.
+ * Default flagship startup layout: ONE SINGLE CONTINUOUS SEAMLESS CAMPANIA OPEN WORLD
+ * uniting Napoli (Plebiscito, Lungomare, Castel dell'Ovo, Maschio Angioino, Via Toledo,
+ * Quartieri Spagnoli, Spaccanapoli, Duomo, Vomero/Sant'Elmo, Capodimonte, Posillipo),
+ * Campi Flegrei, Area Vesuviana (Pompei/Vesuvio/Sorrento), Provincia di Caserta
+ * (Viale Carlo III, Reggia, Acquedotto Carolino, Casertavecchia, Aversa, S.M.C.V.),
+ * and Gulf Islands (Capri, Ischia, Procida) without section cuts or loading walls.
  */
 export function buildCityLayout(_seed = 80121): CityLayout {
-  const tile = generateCuratedOsmTile(CAMPANIA_OSM_ZONES.napoli_centro);
+  const tile = buildContinuousCampaniaTile();
   return buildCityLayoutFromOsm(tile);
 }
 
 /**
- * Converts ANY parsed 1:1 OpenStreetMap tile (live Overpass API or curated Campania blueprint)
- * into a complete playable 3D CityLayout with real polygon footprints, hero landmarks,
- * navigable traffic lanes, pedestrian sidewalks, outdoor cafés, harbor boats, and missions.
+ * Converts ANY parsed 1:1 OpenStreetMap tile (continuous Campania world, live Overpass API,
+ * or curated blueprint) into a complete playable 3D CityLayout.
  */
 export function buildCityLayoutFromOsm(tile: OsmParsedTile): CityLayout {
   const zone = tile.zone;
   const rng = seededRandom(zone.tileCoord.x * 31 + zone.tileCoord.y * 17 + 1337);
+  const isContinuous = zone.shortLabel === 'Campania Continua';
   const islandRadius = tile.islandRadius;
-  const isIsland = zone.coastMode === 'island' && typeof islandRadius === 'number';
-  const isCoastal = zone.coastMode === 'coastal';
+  const isIsland = !isContinuous && zone.coastMode === 'island' && typeof islandRadius === 'number';
+  const isCoastal = isContinuous || zone.coastMode === 'coastal';
 
   const insideLand = (x: number, z: number, margin = 10): boolean => {
+    if (isContinuous) {
+      if (Math.abs(x) > 740 - margin || z < -1220 + margin || z > 540 - margin) return false;
+      return !isCampaniaWater(x, z);
+    }
     if (Math.abs(x) > 235 - margin || Math.abs(z) > 235 - margin) return false;
     if (isIsland) return Math.hypot(x, z) < (islandRadius ?? 174) - margin;
     if (isCoastal) return z < coastZAtX(x) - margin;
@@ -509,85 +523,136 @@ export function buildCityLayoutFromOsm(tile: OsmParsedTile): CityLayout {
       }
     }
   }
-  // Iconic café tables on Piazza del Plebiscito edge (Gran Caffè Gambrinus side!)
-  if (zone.id === 'napoli_centro' || zone.id === 'capri') {
-    for (let i = 0; i < 4; i++) {
+  // Iconic café tables on Piazza del Plebiscito, Piazza Municipio, Capri & Caserta
+  if (isContinuous || zone.id === 'napoli_centro' || zone.id === 'capri') {
+    for (let i = 0; i < 5; i++) {
       cafes.push({
-        x: 24 + i * 4.8,
+        x: 24 + i * 5.2,
         z: -34,
         yaw: i * 0.5,
         color: i % 2 === 0 ? 0xf2ead9 : 0xb3382c,
       });
+    }
+    if (isContinuous) {
+      const extraCafeSpots: [number, number, number][] = [
+        [152, 42, 0x2a6c8e],
+        [164, 42, 0xf2ead9],
+        [44, -128, 0xb3382c],
+        [52, -128, 0xd48e2a],
+        [160, 384, 0x2a6c8e],
+        [168, 384, 0xf2ead9],
+        [78, -900, 0x2f6b47],
+        [112, -900, 0xf2ead9],
+      ];
+      for (const [cx, cz, col] of extraCafeSpots) {
+        cafes.push({ x: cx, z: cz, yaw: cx * 0.1, color: col });
+      }
     }
   }
 
   // 6) Mediterranean Trees (Palms along Lungomare/Islands, Umbrella Pines, Caserta Cypresses)
   const trees: TreeDef[] = [];
   for (const pk of tile.parks) {
-    const count = 10;
+    const count = isContinuous ? 22 : 10;
     for (let i = 0; i < count; i++) {
-      const tx = pk.x + (rng() - 0.5) * pk.w * 0.82;
-      const tz = pk.z + (rng() - 0.5) * pk.d * 0.82;
+      const tx = pk.x + (rng() - 0.5) * pk.w * 0.84;
+      const tz = pk.z + (rng() - 0.5) * pk.d * 0.84;
       if (insideLand(tx, tz, 6)) {
         trees.push({
           x: tx,
           z: tz,
-          kind: zone.id === 'caserta_reggia' ? 'cypress' : zone.isIsland ? 'pine' : i % 2 === 0 ? 'pine' : 'cypress',
-          scale: 0.9 + rng() * 0.45,
+          kind: pk.name?.includes('Caserta') ? 'cypress' : i % 3 === 0 ? 'cypress' : 'pine',
+          scale: 0.9 + rng() * 0.5,
         });
       }
     }
   }
-  // Cypresses framing the Reggia di Caserta Via d'Acqua!
-  if (zone.id === 'caserta_reggia') {
-    for (let z = -125; z >= -185; z -= 12) {
-      trees.push({ x: -16, z, kind: 'cypress', scale: 1.15 });
-      trees.push({ x: 16, z, kind: 'cypress', scale: 1.15 });
+  // Cypresses framing the Reggia di Caserta Via d'Acqua & Viale Carlo III!
+  if (isContinuous) {
+    for (let z = -1020; z >= -1195; z -= 16) {
+      trees.push({ x: 76, z, kind: 'cypress', scale: 1.2 });
+      trees.push({ x: 114, z, kind: 'cypress', scale: 1.2 });
     }
-  }
-  // Coastal Palm promenade along Lungomare!
-  if (isCoastal) {
-    for (let x = -168; x <= 168; x += 22) {
-      const tz = coastZAtX(x) - 10;
-      if (insideLand(x, tz, 4) && Math.abs(x + 42) > 14) {
-        trees.push({ x, z: tz, kind: 'palm', scale: 0.95 + rng() * 0.35 });
+    for (let z = -560; z >= -875; z -= 28) {
+      trees.push({ x: 83, z, kind: 'cypress', scale: 1.05 });
+      trees.push({ x: 107, z, kind: 'cypress', scale: 1.05 });
+    }
+    // Coastal Palm promenade along the continuous Lungomare Caracciolo -> Via Marina!
+    for (let x = -420; x <= 320; x += 26) {
+      const tz = campaniaCoastZ(x) - 10;
+      if (insideLand(x, tz, 4) && Math.abs(x + 95) > 16 && Math.abs(x - 160) > 16) {
+        trees.push({ x, z: tz, kind: 'palm', scale: 0.95 + rng() * 0.38 });
+      }
+    }
+  } else {
+    if (zone.id === 'caserta_reggia') {
+      for (let z = -125; z >= -185; z -= 12) {
+        trees.push({ x: -16, z, kind: 'cypress', scale: 1.15 });
+        trees.push({ x: 16, z, kind: 'cypress', scale: 1.15 });
+      }
+    }
+    if (isCoastal) {
+      for (let x = -168; x <= 168; x += 22) {
+        const tz = coastZAtX(x) - 10;
+        if (insideLand(x, tz, 4) && Math.abs(x + 42) > 14) {
+          trees.push({ x, z: tz, kind: 'palm', scale: 0.95 + rng() * 0.35 });
+        }
       }
     }
   }
-  for (let i = 0; i < 42; i++) {
-    const ang = rng() * Math.PI * 2;
-    const rad = 36 + rng() * (isIsland ? 116 : 155);
-    const tx = Math.cos(ang) * rad;
-    const tz = Math.sin(ang) * rad;
+  const extraTrees = isContinuous ? 110 : 42;
+  for (let i = 0; i < extraTrees; i++) {
+    const tx = isContinuous ? (rng() - 0.5) * 1150 : Math.cos(rng() * Math.PI * 2) * (36 + rng() * (isIsland ? 116 : 155));
+    const tz = isContinuous ? -1080 + rng() * 1480 : Math.sin(rng() * Math.PI * 2) * (36 + rng() * (isIsland ? 116 : 155));
     if (!insideLand(tx, tz, 10)) continue;
     const hit = boxes.some(
       (b) => tx > b.minX - 4 && tx < b.maxX + 4 && tz > b.minZ - 4 && tz < b.maxZ + 4,
     );
-    const onPlaza = tile.plazas.some((pl) => distXZ(tx, tz, pl.x, pl.z) < 38);
+    const onPlaza = tile.plazas.some((pl) => distXZ(tx, tz, pl.x, pl.z) < 40);
     if (!hit && !onPlaza) {
       trees.push({
         x: tx,
         z: tz,
-        kind: zone.coastMode === 'inland' ? (i % 2 === 0 ? 'cypress' : 'pine') : i % 2 === 0 ? 'palm' : 'pine',
-        scale: 0.88 + rng() * 0.38,
+        kind: tz < -650 ? (i % 2 === 0 ? 'cypress' : 'pine') : tz > 80 ? 'palm' : 'pine',
+        scale: 0.9 + rng() * 0.42,
       });
     }
   }
 
-  // 7) Ornate Neapolitan Cast-Iron Streetlamps along sidewalks
+  // 7) Ornate Neapolitan Cast-Iron Streetlamps strictly along sidewalks (never inside road lanes!)
+  const isInsideAnyRoad = (px: number, pz: number): boolean => {
+    for (const r of tile.roads) {
+      const clearance = r.width * 0.5 + 0.9;
+      for (let s = 0; s < r.points.length - 1; s++) {
+        const a = r.points[s];
+        const b = r.points[s + 1];
+        const vx = b.x - a.x;
+        const vz = b.z - a.z;
+        const l2 = vx * vx + vz * vz;
+        if (l2 < 1) continue;
+        const t = Math.max(0, Math.min(1, ((px - a.x) * vx + (pz - a.z) * vz) / l2));
+        const dx = px - (a.x + vx * t);
+        const dz = pz - (a.z + vz * t);
+        if (dx * dx + dz * dz < clearance * clearance) return true;
+      }
+    }
+    return false;
+  };
   const lamps: LampDef[] = [];
+  const maxLamps = isContinuous ? 120 : 46;
   for (let i = 0; i < walkNodes.length; i += 2) {
-    if (lamps.length >= 46) break;
+    if (lamps.length >= maxLamps) break;
     const wn = walkNodes[i];
-    if (insideLand(wn.x, wn.z, 8)) {
+    if (insideLand(wn.x, wn.z, 8) && !isInsideAnyRoad(wn.x, wn.z)) {
       lamps.push({ x: wn.x, z: wn.z, yaw: (i % 4) * (Math.PI * 0.5) });
     }
   }
 
   // 8) Authentic Neapolitan Hanging Laundry Lines between close historic palazzi
   const laundryLines: LaundryLineDef[] = [];
-  for (let i = 0; i < buildings.length && laundryLines.length < 22; i++) {
-    for (let j = i + 1; j < buildings.length && laundryLines.length < 22; j++) {
+  const maxLaundry = isContinuous ? 36 : 22;
+  for (let i = 0; i < buildings.length && laundryLines.length < maxLaundry; i++) {
+    for (let j = i + 1; j < buildings.length && laundryLines.length < maxLaundry; j++) {
       const a = buildings[i];
       const b = buildings[j];
       const d = distXZ(a.x, a.z, b.x, b.z);
@@ -629,7 +694,15 @@ export function buildCityLayoutFromOsm(tile: OsmParsedTile): CityLayout {
     [0xb83b2e, 0xf4eee0],
     [0x2f6e52, 0xf2c64d],
   ];
-  if (isCoastal) {
+  if (isContinuous) {
+    for (let i = 0; i < 18; i++) {
+      const bx = -460 + i * 54;
+      const bz = campaniaCoastZ(bx) + 38 + (i % 3) * 28;
+      if (!isCampaniaWater(bx, bz)) continue;
+      const [hc, ac] = boatColors[i % boatColors.length];
+      boats.push({ x: bx, z: bz, yaw: 0.4 + i * 0.5, hullColor: hc, accentColor: ac, phase: i * 1.1 });
+    }
+  } else if (isCoastal) {
     for (let i = 0; i < 8; i++) {
       const bx = -135 + i * 38;
       const bz = coastZAtX(bx) + 26 + (i % 3) * 18;
@@ -698,5 +771,9 @@ export function buildCityLayoutFromOsm(tile: OsmParsedTile): CityLayout {
       buildings: buildings.length + landmarks.length,
       pois: tile.pois.length,
     },
+    isContinuousWorld: isContinuous,
+    worldHalfX: isContinuous ? 740 : 235,
+    worldMinZ: isContinuous ? -1220 : -235,
+    worldMaxZ: isContinuous ? 540 : 235,
   };
 }

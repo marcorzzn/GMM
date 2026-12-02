@@ -510,6 +510,24 @@ export const GameHud: React.FC<GameHudProps> = ({
               {Math.round(hud.armor)}
             </span>
           </div>
+
+          {/* Stamina (shown cleanly when actively sprinting / recovering on foot) */}
+          {!hud.inCar && hud.stamina < 99 && (
+            <div className="flex items-center gap-2">
+              <span className="text-[9px] font-extrabold uppercase tracking-wider text-[#f0b63a] w-4 text-center">
+                ⚡
+              </span>
+              <div className="relative flex-1 h-1.5 bg-[#1b2029] overflow-hidden">
+                <div
+                  className="absolute inset-y-0 left-0 bg-[#f0b63a]"
+                  style={{ width: `${Math.max(0, Math.min(100, hud.stamina))}%` }}
+                />
+              </div>
+              <span className="font-mono-num text-[10px] font-bold text-[#f0b63a] w-7 text-right">
+                {Math.round(hud.stamina)}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Driving Telemetry OR Weapon Loadout */}
@@ -539,6 +557,12 @@ export const GameHud: React.FC<GameHudProps> = ({
                 className={hud.carOnFire ? 'h-full bg-[#ef4444]' : 'h-full bg-[#e6a52e]'}
                 style={{ width: `${hud.carHealthPct}%` }}
               />
+            </div>
+            <div className="flex items-center justify-between text-[10px] font-mono-num uppercase tracking-wider text-[#b4becd]">
+              <span className={hud.headlightsOn ? 'text-[#f8d477] font-bold' : ''}>
+                [L] FARI {hud.headlightsOn ? 'ON' : 'AUTO'}
+              </span>
+              <span>[V] {hud.cameraModeLabel}</span>
             </div>
             {hud.carOnFire && (
               <div className="text-xs font-extrabold uppercase tracking-wider text-[#ff6b57] text-right">

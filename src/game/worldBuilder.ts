@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { campaniaCoastZ } from './campaniaWorld';
 import type { BuildingDef, CityLayout } from './cityLayout';
 import {
   buildCafeTableSet,
@@ -13,9 +14,12 @@ import type { OsmPoint } from './types';
 export interface BuiltWorld {
   group: THREE.Group;
   waterMesh: THREE.Mesh;
-  waterMaterial: THREE.MeshStandardMaterial;
+  waterMaterial: THREE.MeshPhysicalMaterial;
   beaconRings: Map<string, THREE.Mesh>;
   boatNodes: Array<{ group: THREE.Group; baseY: number; phase: number }>;
+  trafficRedMat?: THREE.MeshStandardMaterial;
+  trafficGreenMat?: THREE.MeshStandardMaterial;
+  lampBulbMat?: THREE.MeshStandardMaterial;
   dispose: () => void;
 }
 
@@ -111,34 +115,83 @@ export function buildNapoliWorld(
   const beaconRings = new Map<string, THREE.Mesh>();
   const boatNodes: Array<{ group: THREE.Group; baseY: number; phase: number }> = [];
 
-  const isIsland = layout.coastMode === 'island';
-  const isInland = layout.coastMode === 'inland';
+  const isContinuous = Boolean(layout.isContinuousWorld);
+  const isIsland = !isContinuous && layout.coastMode === 'island';
+  const isInland = !isContinuous && layout.coastMode === 'inland';
   const islandRad = layout.islandRadius ?? 174;
   const cast = !isSoftwareGl;
 
   // ============================================================================
-  // 1) TERRAIN, ISLAND CLIFFS, HILLS & SCULPTED MONTE VESUVIO
+  // 1) CONTINUOUS CAMPANIA TERRAIN, GULF ISLANDS, HILLS & MONTE VESUVIO
   // ============================================================================
   const landMat = new THREE.MeshStandardMaterial({
     map: textures.sidewalk,
-    bumpMap: textures.bumpNoise,
-    bumpScale: 0.06,
-    color: isIsland ? 0xf2ebde : 0xffffff,
-    roughness: 0.86,
-    metalness: 0.04,
+    normalMap: textures.stoneNormal,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    color: isIsland ? 0xefe7da : 0xddd6c9,
+    roughness: 0.88,
+    metalness: 0.03,
   });
 
-  if (isIsland) {
-    // Organic multi-tier Mediterranean rocky island landmass
+  if (isContinuous) {
+    // Seamless unbroken Campania mainland stretching from Lungomare all the way past Reggia di Caserta & Monti Tifatini!
+    const mainlandGeo = new THREE.PlaneGeometry(2400, 1700);
+    mainlandGeo.rotateX(-Math.PI / 2);
+    const mainlandMesh = new THREE.Mesh(mainlandGeo, landMat);
+    mainlandMesh.position.set(0, -0.02, -682);
+    mainlandMesh.receiveShadow = true;
+    group.add(mainlandMesh);
+
+    // Sculpted limestone/tuff Gulf Island landmasses (Capri, Procida, Ischia) rising naturally from the Sea!
+    const islandSpecs: Array<[number, number, number, number]> = [
+      [160, 430, 88, 0xd8d0c2],   // Capri
+      [-360, 360, 76, 0xb8a388],  // Procida
+      [-560, 410, 94, 0xaa957a],  // Ischia
+    ];
+    for (const [ix, iz, ir, col] of islandSpecs) {
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(ir, ir + 16, 4.4, 32), landMat);
+      top.position.set(ix, -2.22, iz);
+      top.receiveShadow = true;
+      const cliff = new THREE.Mesh(
+        new THREE.CylinderGeometry(ir + 4, ir + 26, 3.6, 28),
+        new THREE.MeshStandardMaterial({
+          map: textures.fortressStone,
+          normalMap: textures.stoneNormal,
+          color: col,
+          roughness: 0.9,
+        }),
+      );
+      cliff.position.set(ix, -2.8, iz);
+      group.add(top, cliff);
+    }
+
+    // Scenic stone bridge decks linking Naples Lungomare continuously to Capri, Procida & Ischia!
+    const bridgeDeckMat = new THREE.MeshStandardMaterial({
+      map: textures.fortressStone,
+      normalMap: textures.stoneNormal,
+      color: 0xc8bfb0,
+      roughness: 0.84,
+    });
+    const capriCauseway = new THREE.Mesh(new THREE.BoxGeometry(14, 2.0, 230), bridgeDeckMat);
+    capriCauseway.position.set(160, -1.0, 268);
+    capriCauseway.receiveShadow = true;
+    const procidaCauseway = new THREE.Mesh(new THREE.BoxGeometry(14, 2.0, 210), bridgeDeckMat);
+    procidaCauseway.position.set(-360, -1.0, 245);
+    procidaCauseway.receiveShadow = true;
+    const ischiaLink = new THREE.Mesh(new THREE.BoxGeometry(175, 2.0, 14), bridgeDeckMat);
+    ischiaLink.position.set(-450, -1.0, 385);
+    ischiaLink.receiveShadow = true;
+    group.add(capriCauseway, procidaCauseway, ischiaLink);
+  } else if (isIsland) {
     const islandGeo = new THREE.CylinderGeometry(islandRad, islandRad + 22, 5.2, 40);
     const islandMesh = new THREE.Mesh(islandGeo, landMat);
     islandMesh.position.set(0, -2.62, 0);
     islandMesh.receiveShadow = true;
     group.add(islandMesh);
 
-    // Sculpted tuff/limestone cliff skirt dropping into the Tyrrhenian Sea
     const cliffMat = new THREE.MeshStandardMaterial({
       map: textures.fortressStone,
+      normalMap: textures.stoneNormal,
       color: layout.zoneMeta.id === 'capri' ? 0xd9d0c1 : 0xa39178,
       roughness: 0.9,
     });
@@ -161,13 +214,47 @@ export function buildNapoliWorld(
     group.add(landMesh);
   }
 
-  // Rolling Campanian Hills & Sculpted Monte Vesuvio (zero crude cone/cylinder primitives!)
+  // Rolling Campanian Hills, Monti Tifatini, Posillipo/Vomero Ridges & Sculpted Monte Vesuvio!
   const hillsGroup = new THREE.Group();
-  const hillMat = new THREE.MeshStandardMaterial({ color: 0x4b6840, roughness: 0.92, metalness: 0.02 });
-  const tuffRockMat = new THREE.MeshStandardMaterial({ color: 0x9b8970, roughness: 0.9, metalness: 0.03 });
+  const hillMat = new THREE.MeshStandardMaterial({
+    color: 0x3d5835,
+    bumpMap: textures.bumpNoise,
+    bumpScale: 0.35,
+    roughness: 0.94,
+    metalness: 0.02,
+  });
+  const tuffRockMat = new THREE.MeshStandardMaterial({
+    map: textures.fortressStone,
+    normalMap: textures.stoneNormal,
+    color: 0x9b8970,
+    roughness: 0.9,
+    metalness: 0.03,
+  });
 
-  if (!isIsland) {
-    // Distant Vomero / Posillipo / Monti Tifatini ridges with smooth organic profiles
+  if (isContinuous) {
+    // Authentic Campanian mountain ring: Monti Tifatini behind Caserta, Posillipo/Camaldoli West, Monti Lattari South-East!
+    const ridges: Array<[number, number, number, number, number]> = [
+      [-680, 95, -440, 240, 260],  // Camaldoli / Campi Flegrei rim
+      [-480, 118, -1350, 320, 220], // Colline di Capua
+      [110, 155, -1420, 420, 240],  // Monti Tifatini behind Reggia di Caserta
+      [540, 140, -1320, 310, 240],  // Monte Virgo / Casertavecchia ridge
+      [780, 125, 420, 280, 260],    // Monti Lattari / Penisola Sorrentina
+    ];
+    for (const [rx, rh, rz, sx, sz] of ridges) {
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(1, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.5),
+        hillMat,
+      );
+      dome.scale.set(sx, rh, sz);
+      dome.position.set(rx, -3, rz);
+      hillsGroup.add(dome);
+    }
+
+    const vesuvio = buildSculptedVesuvio();
+    vesuvio.scale.setScalar(1.38);
+    vesuvio.position.set(760, -2, -65);
+    hillsGroup.add(vesuvio);
+  } else if (!isIsland) {
     const ridges: Array<[number, number, number, number, number]> = [
       [-310, 42, -130, 115, 165],
       [-300, 52, 40, 105, 145],
@@ -185,12 +272,10 @@ export function buildNapoliWorld(
       hillsGroup.add(dome);
     }
 
-    // TRUE SCULPTED MONTE VESUVIO + MONTE SOMMA CALDERA rising majestically across the Bay!
     const vesuvio = buildSculptedVesuvio();
     vesuvio.position.set(450, -2, 235);
     hillsGroup.add(vesuvio);
   } else {
-    // Offshore rocky volcanic reefs around the islands
     const reefMat = new THREE.MeshStandardMaterial({ color: 0x9e9280, roughness: 0.88 });
     const reefs: Array<[number, number, number, number]> = [
       [-islandRad - 75, 22, -islandRad * 0.45, 24],
@@ -206,66 +291,76 @@ export function buildNapoliWorld(
   }
   group.add(hillsGroup);
 
-  // GOLFO DI NAPOLI / TYRRHENIAN SEA
-  const waterGeo = new THREE.PlaneGeometry(2400, 2400);
+  // GOLFO DI NAPOLI / TYRRHENIAN SEA — Realistic Physical Water with Normal-Mapped Ripples & Clearcoat Sky Reflection!
+  const waterGeo = new THREE.PlaneGeometry(isContinuous ? 4800 : 2400, isContinuous ? 4800 : 2400);
   waterGeo.rotateX(-Math.PI / 2);
-  const waterMaterial = new THREE.MeshStandardMaterial({
-    color: isIsland ? 0x117499 : 0x146184,
-    emissive: 0x062338,
-    emissiveIntensity: 0.32,
-    roughness: 0.16,
-    metalness: 0.24,
-    bumpMap: textures.waterBump,
-    bumpScale: 0.42,
+  const waterMaterial = new THREE.MeshPhysicalMaterial({
+    color: isIsland ? 0x0e6d8f : 0x105575,
+    emissive: 0x041a2b,
+    emissiveIntensity: 0.28,
+    roughness: 0.14,
+    metalness: 0.22,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.12,
+    normalMap: textures.waterNormal,
+    normalScale: new THREE.Vector2(0.55, 0.55),
   });
   const waterMesh = new THREE.Mesh(waterGeo, waterMaterial);
-  waterMesh.position.set(isIsland ? 0 : 80, isInland ? -14 : -0.85, isIsland ? 0 : 480);
+  waterMesh.position.set(isIsland ? 0 : 40, isInland ? -14 : -0.85, isIsland ? 0 : isContinuous ? 1280 : 480);
   waterMesh.visible = !isInland;
   group.add(waterMesh);
 
   // Lungomare stone seawall & promenade balustrade
   const quayMat = new THREE.MeshStandardMaterial({
     map: textures.fortressStone,
-    color: 0xffffff,
+    normalMap: textures.stoneNormal,
+    color: 0xd9d2c4,
     roughness: 0.84,
   });
   if (!isIsland && !isInland) {
-    for (let x = -224; x < 224; x += 16) {
-      const cz = coastZAtX(x + 8);
-      const block = new THREE.Mesh(new THREE.BoxGeometry(16.4, 2.2, 22), quayMat);
-      block.position.set(x + 8, -1.05, cz - 10.5);
+    const startX = isContinuous ? -540 : -224;
+    const endX = isContinuous ? 460 : 224;
+    const stepX = isContinuous ? 24 : 16;
+    for (let x = startX; x < endX; x += stepX) {
+      const cz = isContinuous ? campaniaCoastZ(x + stepX * 0.5) : coastZAtX(x + stepX * 0.5);
+      const block = new THREE.Mesh(new THREE.BoxGeometry(stepX + 0.5, 2.2, 24), quayMat);
+      block.position.set(x + stepX * 0.5, -1.05, cz - 11.5);
       block.receiveShadow = true;
       group.add(block);
-      // Stone sea parapet along Lungomare (leave opening for Castel dell'Ovo bridge at x=-42)
-      if (Math.abs(x + 42) > 10) {
-        const parapet = new THREE.Mesh(new THREE.BoxGeometry(16.2, 0.85, 0.65), tuffRockMat);
-        parapet.position.set(x + 8, 0.42, cz - 0.6);
+      const leaveOpening = isContinuous
+        ? Math.abs(x + 95) < 16 || Math.abs(x - 160) < 16 || Math.abs(x + 360) < 16
+        : Math.abs(x + 42) < 12;
+      if (!leaveOpening) {
+        const parapet = new THREE.Mesh(new THREE.BoxGeometry(stepX + 0.2, 0.85, 0.65), tuffRockMat);
+        parapet.position.set(x + stepX * 0.5, 0.42, cz - 0.6);
         group.add(parapet);
       }
     }
   }
 
   // ============================================================================
-  // 2) REAL 1:1 PIAZZE, PARKS & OPENSTREETMAP ROADS (BASOLATO + ASPHALT + CURBS)
+  // 2) REAL 1:1 PIAZZE, PARKS & NORMAL-MAPPED ROADS (1:1 BASOLATO + ASPHALT + CROSSWALKS)
   // ============================================================================
   const plazaTravertineMat = new THREE.MeshStandardMaterial({
     map: textures.travertine,
-    bumpMap: textures.bumpNoise,
-    bumpScale: 0.03,
-    color: 0xffffff,
+    normalMap: textures.stoneNormal,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    color: 0xeae3d4,
     roughness: 0.78,
   });
   const plazaBasolatoMat = new THREE.MeshStandardMaterial({
     map: textures.basolato,
-    bumpMap: textures.bumpNoise,
-    bumpScale: 0.04,
-    color: 0xd8d5ce,
-    roughness: 0.76,
+    normalMap: textures.basolatoNormal,
+    normalScale: new THREE.Vector2(1.05, 1.05),
+    color: 0xc8c5be,
+    roughness: 0.7,
+    metalness: 0.08,
   });
 
   for (const pl of layout.plazas) {
     if (pl.footprint.length < 3) continue;
-    const pGeo = createFlatPolygonGeo(pl.footprint, 5.5);
+    // Realistic 1:1 stone tile scale (3.4m per 512px basolato sheet = authentic ~40cm volcanic slabs!)
+    const pGeo = createFlatPolygonGeo(pl.footprint, pl.surface === 'travertine' ? 4.8 : 3.4);
     const pMesh = new THREE.Mesh(
       pGeo,
       pl.surface === 'travertine' ? plazaTravertineMat : plazaBasolatoMat,
@@ -277,8 +372,13 @@ export function buildNapoliWorld(
 
   // Parks & Royal Gardens
   if (layout.osmParks && layout.osmParks.length > 0) {
-    const parkMat = new THREE.MeshStandardMaterial({ color: 0x456e3d, roughness: 0.92 });
-    const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x2c4e29, roughness: 0.9 });
+    const parkMat = new THREE.MeshStandardMaterial({
+      color: 0x3b6034,
+      bumpMap: textures.bumpNoise,
+      bumpScale: 0.12,
+      roughness: 0.94,
+    });
+    const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x254422, roughness: 0.92 });
     for (const pk of layout.osmParks) {
       if (pk.footprint && pk.footprint.length >= 3) {
         const g = createFlatPolygonGeo(pk.footprint, 12);
@@ -292,7 +392,6 @@ export function buildNapoliWorld(
         lawn.position.set(pk.x, 0.035, pk.z);
         lawn.receiveShadow = true;
         group.add(lawn);
-        // Perimeter stone curb / manicured hedge
         const rim = new THREE.Mesh(new THREE.BoxGeometry(pk.w, 0.55, 0.7), hedgeMat);
         rim.position.set(pk.x, 0.28, pk.z + pk.d * 0.5);
         group.add(rim);
@@ -300,25 +399,30 @@ export function buildNapoliWorld(
     }
   }
 
-  // Real 1:1 OpenStreetMap Roads (Basolato Lavico vs Asphalt + Raised Curbstones + Lane Markings)
+  // Real 1:1 Normal-Mapped Roads (Basolato Lavico vs Asphalt + Curbstones + Crosswalks)
   const asphaltMat = new THREE.MeshStandardMaterial({
     map: textures.asphalt,
-    bumpMap: textures.bumpNoise,
-    bumpScale: 0.04,
+    normalMap: textures.asphaltNormal,
+    normalScale: new THREE.Vector2(0.8, 0.8),
     color: 0xffffff,
-    roughness: 0.84,
-    metalness: 0.04,
+    roughness: 0.82,
+    metalness: 0.05,
   });
   const basolatoRoadMat = new THREE.MeshStandardMaterial({
     map: textures.basolato,
-    bumpMap: textures.bumpNoise,
-    bumpScale: 0.05,
-    color: 0xffffff,
-    roughness: 0.76,
-    metalness: 0.06,
+    normalMap: textures.basolatoNormal,
+    normalScale: new THREE.Vector2(1.1, 1.1),
+    color: 0xd6d4cf,
+    roughness: 0.7,
+    metalness: 0.08,
   });
-  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xedeff2, roughness: 0.7 });
-  const curbMat = new THREE.MeshStandardMaterial({ color: 0xbfb7aa, roughness: 0.85 });
+  const stripeMat = new THREE.MeshStandardMaterial({ color: 0xe6e8ec, roughness: 0.72 });
+  const curbMat = new THREE.MeshStandardMaterial({
+    map: textures.travertine,
+    normalMap: textures.stoneNormal,
+    color: 0xbdb5a8,
+    roughness: 0.85,
+  });
 
   if (layout.osmRoads && layout.osmRoads.length > 0) {
     for (const r of layout.osmRoads) {
@@ -412,27 +516,46 @@ export function buildNapoliWorld(
     const isGlass = style === 'glass';
     const mat = new THREE.MeshStandardMaterial({
       map,
-      bumpMap: isGlass ? undefined : textures.facadeBump,
-      bumpScale: 0.14,
+      normalMap: isGlass ? undefined : textures.facadeNormal,
+      normalScale: new THREE.Vector2(0.95, 0.95),
       color: tint,
-      roughness: isGlass ? 0.2 : 0.8,
-      metalness: isGlass ? 0.28 : 0.04,
+      roughness: isGlass ? 0.18 : 0.82,
+      metalness: isGlass ? 0.34 : 0.04,
     });
     matCache.set(key, mat);
     return mat;
   };
 
-  const roofTerraceMat = new THREE.MeshStandardMaterial({ color: 0x7c746a, roughness: 0.9 });
+  const roofTerraceMat = new THREE.MeshStandardMaterial({
+    map: textures.sidewalk,
+    color: 0x766e64,
+    roughness: 0.92,
+  });
   const roofTileMat = new THREE.MeshStandardMaterial({
     map: textures.roofTile,
+    normalMap: textures.stoneNormal,
+    normalScale: new THREE.Vector2(0.55, 0.55),
     color: 0xffffff,
-    roughness: 0.78,
+    roughness: 0.8,
   });
-  const corniceMat = new THREE.MeshStandardMaterial({ color: 0xede5d6, roughness: 0.72 });
-  const plinthMat = new THREE.MeshStandardMaterial({ color: 0x56534e, roughness: 0.9 });
-  const ironMat = new THREE.MeshStandardMaterial({ color: 0x1d2026, roughness: 0.45, metalness: 0.55 });
-  const domeMat = new THREE.MeshStandardMaterial({ color: 0x5c776e, roughness: 0.42, metalness: 0.25 });
-  const chimneyMat = new THREE.MeshStandardMaterial({ color: 0xa65e46, roughness: 0.85 });
+  const corniceMat = new THREE.MeshStandardMaterial({
+    map: textures.travertine,
+    normalMap: textures.stoneNormal,
+    color: 0xe6ddd0,
+    roughness: 0.76,
+  });
+  // Photorealistic Ground-Floor Neapolitan Storefront & Piperno Portone Plinth!
+  const plinthMat = new THREE.MeshStandardMaterial({
+    map: textures.shopfrontFacade,
+    normalMap: textures.stoneNormal,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    color: 0xffffff,
+    roughness: 0.8,
+    metalness: 0.06,
+  });
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x181a1f, roughness: 0.42, metalness: 0.65 });
+  const domeMat = new THREE.MeshPhysicalMaterial({ color: 0x526e66, roughness: 0.38, metalness: 0.36, clearcoat: 0.3 });
+  const chimneyMat = new THREE.MeshStandardMaterial({ color: 0x9b553f, roughness: 0.86 });
 
   // Collect 3D protruding balconies & rooftop props to batch into InstancedMeshes (fast + crisp 3D depth!)
   const balconyMatrices: THREE.Matrix4[] = [];
@@ -441,7 +564,7 @@ export function buildNapoliWorld(
   const dummy = new THREE.Object3D();
 
   for (const b of layout.buildings) {
-    const gy = groundHeightAt(b.x, b.z);
+    const gy = isContinuous ? 0 : groundHeightAt(b.x, b.z);
     const hasPoly = b.footprint && b.footprint.length >= 3;
     const wallMat = getFacadeMat(b.style, b.tint);
 
@@ -454,9 +577,17 @@ export function buildNapoliWorld(
       mainMesh.receiveShadow = true;
       group.add(mainMesh);
 
-      // B) Ground-floor Piperno Stone Plinth (Basamento) extruded slightly outward
-      const plinthPoly = scaleFootprintAroundCentroid(b.footprint, b.x, b.z, 0.24);
-      const plinthGeo = createWorldUvExtrudedGeometry(plinthPoly, Math.min(2.6, b.h * 0.28));
+      // B) Ground-floor Neapolitan Storefront / Piperno Plinth (Botteghe, Bar, Portoni)
+      const plinthPoly = scaleFootprintAroundCentroid(b.footprint, b.x, b.z, 0.22);
+      const plinthH = Math.min(3.4, b.h * 0.32);
+      const plinthGeo = createWorldUvExtrudedGeometry(plinthPoly, plinthH);
+      // Align vertical UV of shopfront texture cleanly from 0..1 across ground floor height
+      const pUv = plinthGeo.attributes.uv;
+      const pPos = plinthGeo.attributes.position;
+      for (let pi = 0; pi < pPos.count; pi++) {
+        pUv.setY(pi, pPos.getY(pi) / Math.max(0.5, plinthH));
+      }
+      pUv.needsUpdate = true;
       const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
       plinthMesh.position.y = gy;
       plinthMesh.receiveShadow = true;
@@ -687,119 +818,149 @@ export function buildNapoliWorld(
   addZoneRing('export', layout.exportPos.x, layout.exportPos.z, 4.8, 0x4cb8e6);
 
   // ============================================================================
-  // 6) MULTI-PART ORGANIC MEDITERRANEAN TREES (6-FROND PALMS, LAYERED PINES, CYPRESSES)
+  // 6) REALISTIC BARK-TEXTURED MEDITERRANEAN TREES WITH PER-INSTANCE COLOR VARIATION
   // ============================================================================
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b5038, roughness: 0.9 });
-  const palmLeafMat = new THREE.MeshStandardMaterial({ color: 0x3f7037, roughness: 0.78 });
-  const pineCanopyMat = new THREE.MeshStandardMaterial({ color: 0x2c5932, roughness: 0.84 });
-  const cypressMat = new THREE.MeshStandardMaterial({ color: 0x264a2a, roughness: 0.85 });
+  const trunkMat = new THREE.MeshStandardMaterial({ map: textures.bark, color: 0xffffff, roughness: 0.92 });
+  const palmLeafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78 });
+  const pineCanopyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86 });
+  const cypressMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88 });
+  const tmpCol = new THREE.Color();
 
   const palms = layout.trees.filter((t) => t.kind === 'palm');
   const pines = layout.trees.filter((t) => t.kind === 'pine');
   const cypresses = layout.trees.filter((t) => t.kind === 'cypress');
 
+  const palmPalette = [0x2f5425, 0x385e2b, 0x284720, 0x3f6630];
+  const pinePalette = [0x224024, 0x2b4b2a, 0x1d361f, 0x30522c];
+  const cypressPalette = [0x1c341d, 0x233d23, 0x182c19, 0x294426];
+
   if (palms.length > 0) {
     const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.16, 0.34, 6.8, 8), trunkMat, palms.length);
-    // 6 arched fronds per palm tree for unmistakable Mediterranean coastal silhouette
-    const frondGeo = new THREE.BoxGeometry(0.55, 0.1, 3.1);
-    const frondInst = new THREE.InstancedMesh(frondGeo, palmLeafMat, palms.length * 6);
+    const frondGeo = new THREE.BoxGeometry(0.48, 0.08, 3.3);
+    const frondInst = new THREE.InstancedMesh(frondGeo, palmLeafMat, palms.length * 8);
     let fIdx = 0;
     palms.forEach((t, i) => {
-      const y = groundHeightAt(t.x, t.z);
+      const y = isContinuous ? 0 : groundHeightAt(t.x, t.z);
       dummy.position.set(t.x, y + 3.4 * t.scale, t.z);
       dummy.scale.set(t.scale, t.scale, t.scale);
       dummy.rotation.set(0.05, i * 1.1, 0.04);
       dummy.updateMatrix();
       trunkInst.setMatrixAt(i, dummy.matrix);
 
-      for (let f = 0; f < 6; f++) {
-        const ang = (f / 6) * Math.PI * 2 + i * 0.4;
+      tmpCol.setHex(palmPalette[i % palmPalette.length]);
+      for (let f = 0; f < 8; f++) {
+        const ang = (f / 8) * Math.PI * 2 + i * 0.4;
         dummy.position.set(
-          t.x + Math.sin(ang) * 1.45 * t.scale,
-          y + 6.65 * t.scale,
-          t.z + Math.cos(ang) * 1.45 * t.scale,
+          t.x + Math.sin(ang) * 1.5 * t.scale,
+          y + (6.65 - (f % 2) * 0.22) * t.scale,
+          t.z + Math.cos(ang) * 1.5 * t.scale,
         );
-        dummy.rotation.set(0.32, ang, 0);
+        dummy.rotation.set(0.36 + (f % 2) * 0.14, ang, 0);
         dummy.scale.set(t.scale, t.scale, t.scale);
         dummy.updateMatrix();
-        frondInst.setMatrixAt(fIdx++, dummy.matrix);
+        frondInst.setMatrixAt(fIdx, dummy.matrix);
+        frondInst.setColorAt(fIdx, tmpCol);
+        fIdx++;
       }
     });
     trunkInst.computeBoundingSphere();
     frondInst.computeBoundingSphere();
+    if (frondInst.instanceColor) frondInst.instanceColor.needsUpdate = true;
     group.add(trunkInst, frondInst);
   }
 
   if (pines.length > 0) {
-    const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.38, 6.0, 8), trunkMat, pines.length);
-    const canopyGeo = new THREE.DodecahedronGeometry(2.6, 1);
-    canopyGeo.scale(1.25, 0.48, 1.25);
-    const canopyInst = new THREE.InstancedMesh(canopyGeo, pineCanopyMat, pines.length * 2);
+    const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.2, 0.38, 6.4, 8), trunkMat, pines.length);
+    const canopyGeo = new THREE.IcosahedronGeometry(2.5, 1);
+    canopyGeo.scale(1.32, 0.44, 1.32);
+    const canopyInst = new THREE.InstancedMesh(canopyGeo, pineCanopyMat, pines.length * 3);
     let cIdx = 0;
     pines.forEach((t, i) => {
-      const y = groundHeightAt(t.x, t.z);
-      dummy.position.set(t.x, y + 3.0 * t.scale, t.z);
+      const y = isContinuous ? 0 : groundHeightAt(t.x, t.z);
+      dummy.position.set(t.x, y + 3.2 * t.scale, t.z);
       dummy.scale.set(t.scale, t.scale, t.scale);
-      dummy.rotation.set(0, i * 0.7, 0);
+      dummy.rotation.set(0.03, i * 0.7, 0);
       dummy.updateMatrix();
       trunkInst.setMatrixAt(i, dummy.matrix);
 
-      // Two overlapping organic crown lobes for authentic Pineta di Napoli umbrella pine silhouette
-      dummy.position.set(t.x, y + 6.2 * t.scale, t.z);
-      dummy.scale.set(t.scale, t.scale, t.scale);
-      dummy.updateMatrix();
-      canopyInst.setMatrixAt(cIdx++, dummy.matrix);
-
-      dummy.position.set(t.x + 0.65 * t.scale, y + 6.95 * t.scale, t.z - 0.45 * t.scale);
-      dummy.scale.set(t.scale * 0.78, t.scale * 0.85, t.scale * 0.78);
-      dummy.rotation.set(0, i * 1.3, 0);
-      dummy.updateMatrix();
-      canopyInst.setMatrixAt(cIdx++, dummy.matrix);
+      tmpCol.setHex(pinePalette[i % pinePalette.length]);
+      // 3 overlapping asymmetrical umbrella-pine crown lobes (authentic Pino Marittimo!)
+      const lobes: [number, number, number, number][] = [
+        [0, 6.3, 0, 1.0],
+        [0.95, 6.85, -0.55, 0.76],
+        [-0.85, 6.65, 0.6, 0.72],
+      ];
+      for (const [ox, oy, oz, sc] of lobes) {
+        dummy.position.set(t.x + ox * t.scale, y + oy * t.scale, t.z + oz * t.scale);
+        dummy.scale.set(t.scale * sc, t.scale * sc, t.scale * sc);
+        dummy.rotation.set(0, i * 1.1 + ox, 0);
+        dummy.updateMatrix();
+        canopyInst.setMatrixAt(cIdx, dummy.matrix);
+        canopyInst.setColorAt(cIdx, tmpCol);
+        cIdx++;
+      }
     });
     trunkInst.computeBoundingSphere();
     canopyInst.computeBoundingSphere();
+    if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
     group.add(trunkInst, canopyInst);
   }
 
   if (cypresses.length > 0) {
-    const cypGeo = new THREE.CylinderGeometry(0.28, 1.15, 8.2, 10);
-    const cypInst = new THREE.InstancedMesh(cypGeo, cypressMat, cypresses.length);
-    const tipGeo = new THREE.ConeGeometry(0.55, 2.2, 8);
-    const tipInst = new THREE.InstancedMesh(tipGeo, cypressMat, cypresses.length);
+    // Organic multi-cluster Mediterranean cypresses on bark trunks (zero geometric cones!)
+    const cTrunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.14, 0.24, 2.4, 7), trunkMat, cypresses.length);
+    const cLobeGeo = new THREE.IcosahedronGeometry(1.05, 1);
+    cLobeGeo.scale(0.78, 1.55, 0.78);
+    const cLobeInst = new THREE.InstancedMesh(cLobeGeo, cypressMat, cypresses.length * 4);
+    let clIdx = 0;
+    const tiers: [number, number, number][] = [
+      [2.6, 1.05, 0.0],
+      [4.5, 0.92, 0.65],
+      [6.4, 0.72, 1.3],
+      [8.0, 0.46, 2.1],
+    ];
     cypresses.forEach((t, i) => {
-      const y = groundHeightAt(t.x, t.z);
-      dummy.position.set(t.x, y + 4.1 * t.scale, t.z);
+      const y = isContinuous ? 0 : groundHeightAt(t.x, t.z);
+      dummy.position.set(t.x, y + 1.2 * t.scale, t.z);
       dummy.scale.set(t.scale, t.scale, t.scale);
-      dummy.rotation.set(0, i, 0);
+      dummy.rotation.set(0, i * 0.8, 0);
       dummy.updateMatrix();
-      cypInst.setMatrixAt(i, dummy.matrix);
+      cTrunkInst.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(t.x, y + 8.9 * t.scale, t.z);
-      dummy.updateMatrix();
-      tipInst.setMatrixAt(i, dummy.matrix);
+      tmpCol.setHex(cypressPalette[i % cypressPalette.length]);
+      for (const [ty, radSc, rotOff] of tiers) {
+        dummy.position.set(t.x, y + ty * t.scale, t.z);
+        dummy.scale.set(t.scale * radSc, t.scale * radSc, t.scale * radSc);
+        dummy.rotation.set(0.04, i * 1.1 + rotOff, -0.03);
+        dummy.updateMatrix();
+        cLobeInst.setMatrixAt(clIdx, dummy.matrix);
+        cLobeInst.setColorAt(clIdx, tmpCol);
+        clIdx++;
+      }
     });
-    cypInst.computeBoundingSphere();
-    tipInst.computeBoundingSphere();
-    group.add(cypInst, tipInst);
+    cTrunkInst.computeBoundingSphere();
+    cLobeInst.computeBoundingSphere();
+    if (cLobeInst.instanceColor) cLobeInst.instanceColor.needsUpdate = true;
+    group.add(cTrunkInst, cLobeInst);
   }
 
   // ============================================================================
-  // 7) ORNATE NEAPOLITAN CAST-IRON STREETLAMPS (Base + Pole + Bracket Arm + Lantern)
+  // 7) ORNATE NEAPOLITAN STREETLAMPS + WORKING TRAFFIC LIGHTS (SEMAFORI)
   // ============================================================================
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x1c2026, roughness: 0.44, metalness: 0.65 });
+  const lampBulbMat = new THREE.MeshStandardMaterial({
+    color: 0xffebc2,
+    emissive: 0xffb84d,
+    emissiveIntensity: 0.95,
+    roughness: 0.2,
+  });
   if (layout.lamps.length > 0) {
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x20242a, roughness: 0.48, metalness: 0.55 });
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: 0xffebc2,
-      emissive: 0xffb84d,
-      emissiveIntensity: 0.95,
-      roughness: 0.2,
-    });
     const baseInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.28, 1.0, 8), poleMat, layout.lamps.length);
     const poleInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.08, 0.13, 5.4, 8), poleMat, layout.lamps.length);
     const armInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.1, 0.1, 1.1), poleMat, layout.lamps.length);
-    const lanternInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.24, 0.16, 0.52, 6), bulbMat, layout.lamps.length);
+    const lanternInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.24, 0.16, 0.52, 6), lampBulbMat, layout.lamps.length);
     layout.lamps.forEach((l, i) => {
-      const gy = groundHeightAt(l.x, l.z);
+      const gy = isContinuous ? 0 : groundHeightAt(l.x, l.z);
       dummy.scale.set(1, 1, 1);
       dummy.rotation.set(0, l.yaw, 0);
 
@@ -828,6 +989,58 @@ export function buildNapoliWorld(
     group.add(baseInst, poleInst, armInst, lanternInst);
   }
 
+  // Working Italian Traffic Lights (Semafori) & Zebra Crosswalks at key intersections!
+  const trafficRedMat = new THREE.MeshStandardMaterial({
+    color: 0xff3b30,
+    emissive: 0xff2a1f,
+    emissiveIntensity: 1.4,
+    roughness: 0.2,
+  });
+  const trafficGreenMat = new THREE.MeshStandardMaterial({
+    color: 0x34c759,
+    emissive: 0x22c55e,
+    emissiveIntensity: 0.15,
+    roughness: 0.2,
+  });
+  const intersections: [number, number][] = isContinuous
+    ? [
+        [0, 62],
+        [0, -140],
+        [95, 62],
+        [95, -140],
+        [170, 62],
+        [170, -140],
+        [-95, 58],
+        [95, -720],
+        [95, -905],
+      ]
+    : [
+        [0, 52],
+        [0, -52],
+      ];
+  for (const [ix, iz] of intersections) {
+    const tfGroup = new THREE.Group();
+    tfGroup.position.set(ix + 7.2, 0, iz + 7.2);
+    const tPole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 4.6, 8), poleMat);
+    tPole.position.y = 2.3;
+    const tBox = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.05, 0.34), poleMat);
+    tBox.position.set(0, 4.1, 0);
+    const redLens = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), trafficRedMat);
+    redLens.position.set(0, 4.4, 0.17);
+    const greenLens = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), trafficGreenMat);
+    greenLens.position.set(0, 3.8, 0.17);
+    tfGroup.add(tPole, tBox, redLens, greenLens);
+    group.add(tfGroup);
+
+    // Zebra crosswalk stripes across adjacent road
+    for (let s = -2.8; s <= 2.8; s += 1.12) {
+      const zStrip = new THREE.Mesh(new THREE.PlaneGeometry(0.55, 2.8), stripeMat);
+      zStrip.rotation.x = -Math.PI / 2;
+      zStrip.position.set(ix + s, 0.065, iz + 7.8);
+      group.add(zStrip);
+    }
+  }
+
   const dispose = () => {
     group.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.InstancedMesh) {
@@ -842,5 +1055,5 @@ export function buildNapoliWorld(
     });
   };
 
-  return { group, waterMesh, waterMaterial, beaconRings, boatNodes, dispose };
+  return { group, waterMesh, waterMaterial, beaconRings, boatNodes, trafficRedMat, trafficGreenMat, lampBulbMat, dispose };
 }

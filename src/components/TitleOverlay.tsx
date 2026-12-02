@@ -192,7 +192,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         <div className="bg-[#0e1117]/94 border border-[#d99a2b]/45 p-3 shadow-[0_10px_24px_rgba(0,0,0,0.6)]">
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-xs uppercase tracking-[0.16em] text-[#d99a2b] font-bold">
-              Città OpenStreetMap 1:1 (NA · CE · Isole)
+              Mondo Continuo Campania (NA · CE · Isole)
             </span>
             <span className="font-mono-num text-[10px] text-[#9eb0c4]">
               {osmStatus === 'loading' ? 'CARICAMENTO OSM...' : osmTileLabel}
@@ -361,7 +361,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
       <div className="w-full flex flex-col gap-1">
         <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs uppercase tracking-[0.13em] text-[#eef0f4]/90 hud-text-shadow">
           <span>
-            WASD Muovi e Guida · Mouse Guarda · F Entra/Esci · Click Spara · Spazio Salta/Freno · M Mappa 1:1 · Tab Radio · Esc Pausa
+            WASD Muovi/Guida · Shift Scatta · F Veicolo · V Telecamera · L Fari · H Clacson · M Mappa · Tab Radio
           </span>
           <span className="font-mono-num text-[#f0b63a] font-semibold">
             INVIO / SPAZIO PER INIZIARE

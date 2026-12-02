@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { campaniaCoastZ } from '../game/campaniaWorld';
 import type { CityLayout } from '../game/cityLayout';
 import { WORLD_HALF, coastZAtX } from '../game/rules';
 import type { HudSnapshot } from '../game/types';
@@ -28,13 +29,22 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, hud, fullMap = false }
 
     ctx.save();
 
+    const halfX = layout.worldHalfX ?? WORLD_HALF;
+    const minZ = layout.worldMinZ ?? -WORLD_HALF;
+    const maxZ = layout.worldMaxZ ?? WORLD_HALF;
+    const spanX = halfX * 2;
+    const spanZ = maxZ - minZ;
+    const midZ = (minZ + maxZ) * 0.5;
+
     if (fullMap) {
-      const pad = 16;
-      const scale = Math.min((w - pad * 2) / (WORLD_HALF * 2), (h - pad * 2) / (WORLD_HALF * 2));
-      ctx.translate(w * 0.5, h * 0.5);
+      const pad = 24;
+      const topBar = 24;
+      const scale = Math.min((w - pad * 2) / spanX, (h - pad * 2 - topBar) / spanZ);
+      ctx.translate(w * 0.5, h * 0.5 + topBar * 0.45);
       ctx.scale(scale, scale);
+      ctx.translate(0, -midZ);
     } else {
-      const range = 132;
+      const range = 148;
       const scale = (w * 0.5) / range;
       ctx.translate(w * 0.5, h * 0.5);
       // Rotate radar so player's camera forward is UP
@@ -43,8 +53,32 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, hud, fullMap = false }
       ctx.translate(-hud.playerX, -hud.playerZ);
     }
 
-    // Terrain fill by coastMode (island / inland / coastal)
-    if (layout.coastMode === 'island') {
+    // Terrain fill by continuous Campania world or standalone coastMode
+    if (layout.isContinuousWorld) {
+      ctx.fillStyle = '#252b34';
+      ctx.beginPath();
+      ctx.moveTo(-halfX, minZ);
+      ctx.lineTo(halfX, minZ);
+      for (let x = halfX; x >= -halfX; x -= 24) {
+        ctx.lineTo(x, campaniaCoastZ(x));
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      // Castel dell'Ovo & Gulf Islands (Capri, Ischia, Procida) + scenic bridges
+      const islands: Array<[number, number, number]> = [
+        [-95, 224, 34],
+        [160, 430, 86],
+        [-360, 360, 74],
+        [-560, 410, 92],
+      ];
+      ctx.fillStyle = '#2f3742';
+      for (const [ix, iz, ir] of islands) {
+        ctx.beginPath();
+        ctx.arc(ix, iz, ir, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (layout.coastMode === 'island') {
       const r = layout.islandRadius ?? 168;
       ctx.fillStyle = '#2d333c';
       ctx.beginPath();
@@ -170,13 +204,14 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, hud, fullMap = false }
     }
 
     // Hero Landmarks on Map (golden architectural diamonds)
+    const iconScale = fullMap && layout.isContinuousWorld ? 2.4 : 1;
     for (const lm of layout.landmarks) {
       ctx.save();
       ctx.translate(lm.x, lm.z);
       ctx.fillStyle = '#f0b63a';
       ctx.strokeStyle = '#0a0c10';
-      ctx.lineWidth = 1.6;
-      const r = fullMap ? 7 : 5;
+      ctx.lineWidth = 1.6 * iconScale;
+      const r = (fullMap ? 7 : 5) * iconScale;
       ctx.beginPath();
       ctx.moveTo(0, -r);
       ctx.lineTo(r, 0);
@@ -271,6 +306,8 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, hud, fullMap = false }
     ctx.save();
     ctx.translate(hud.playerX, hud.playerZ);
     ctx.rotate(-hud.playerYaw + Math.PI);
+    const pScale = fullMap && layout.isContinuousWorld ? 2.8 : 1;
+    ctx.scale(pScale, pScale);
     ctx.fillStyle = '#ffffff';
     ctx.strokeStyle = '#0a0c10';
     ctx.lineWidth = 1.8;
@@ -288,9 +325,9 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, hud, fullMap = false }
     if (fullMap) {
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      const lblScale = layout.isContinuousWorld ? 3.2 : 1;
 
-      // Named primary OSM roads (de-duplicated)
-      if (layout.osmRoads) {
+      if (!layout.isContinuousWorld && layout.osmRoads) {
         const seenRoads = new Set<string>();
         ctx.font = '700 8.5px "Barlow Condensed", sans-serif';
         for (const r of layout.osmRoads) {
@@ -305,33 +342,43 @@ export const Minimap: React.FC<MinimapProps> = ({ layout, hud, fullMap = false }
         }
       }
 
-      // Landmark names with clean non-overlapping offsets & subtle backing pill
-      ctx.font = '800 9.5px "Barlow Condensed", sans-serif';
+      // Landmark names with clean non-overlapping offsets & subtle backing plate
+      const fontPx = Math.round(9.5 * lblScale);
+      ctx.font = `800 ${fontPx}px "Barlow Condensed", sans-serif`;
       for (const lm of layout.landmarks) {
         const label =
           lm.kind === 'plebiscito_basilica'
-            ? 'BASILICA S. FRANCESCO'
+            ? 'PLEBISCITO'
             : lm.kind === 'palazzo_reale'
               ? 'PALAZZO REALE'
-              : lm.name.toUpperCase();
-        const dy = lm.kind === 'palazzo_reale' ? 16 : -14;
-        const tw = ctx.measureText(label).width + 10;
-        ctx.fillStyle = 'rgba(10, 12, 18, 0.84)';
-        ctx.fillRect(lm.x - tw * 0.5, lm.z + dy - 6.5, tw, 13);
+              : lm.name.split('—')[0].trim().toUpperCase();
+        if (layout.isContinuousWorld && lm.kind === 'palazzo_reale') continue; // avoid overlap with Plebiscito
+        const dy = (lm.kind === 'palazzo_reale' ? 16 : -14) * lblScale;
+        const tw = ctx.measureText(label).width + 10 * lblScale;
+        const th = 13 * lblScale;
+        ctx.fillStyle = 'rgba(10, 12, 18, 0.86)';
+        ctx.fillRect(lm.x - tw * 0.5, lm.z + dy - th * 0.5, tw, th);
         ctx.fillStyle = '#f8d477';
         ctx.fillText(label, lm.x, lm.z + dy);
       }
 
-      // Zone header title
-      const zoneTitle = `${layout.zoneMeta.name.toUpperCase()} (${layout.zoneMeta.province.toUpperCase()})`;
-      ctx.font = '800 13px "Barlow Condensed", sans-serif';
-      ctx.fillStyle = 'rgba(10,12,16,0.86)';
-      ctx.fillText(zoneTitle, 1, -214);
-      ctx.fillStyle = '#fff5e0';
-      ctx.fillText(zoneTitle, 0, -215);
+      // Zone header title drawn cleanly in screen-space top bar after ctx.restore()
     }
 
     ctx.restore();
+
+    if (fullMap) {
+      const zoneTitle = layout.isContinuousWorld
+        ? 'MONDO CONTINUO CAMPANIA — NAPOLI · CASERTA · VESUVIO · ISOLE'
+        : `${layout.zoneMeta.name.toUpperCase()} (${layout.zoneMeta.province.toUpperCase()})`;
+      ctx.fillStyle = 'rgba(10, 12, 18, 0.88)';
+      ctx.fillRect(0, 0, w, 24);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '800 12.5px "Barlow Condensed", sans-serif';
+      ctx.fillStyle = '#fff5e0';
+      ctx.fillText(zoneTitle, w * 0.5, 12.5);
+    }
 
     // North needle indicator on corner radar
     if (!fullMap) {

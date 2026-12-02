@@ -15,7 +15,17 @@ export type SfxKey =
   | 'pickup'
   | 'cash'
   | 'ui'
-  | 'scream';
+  | 'scream'
+  | 'glass'
+  | 'bodyfall'
+  | 'v_cops'
+  | 'v_watch'
+  | 'v_mycar'
+  | 'v_pursuit'
+  | 'v_shots'
+  | 'v_freeze'
+  | 'v_help'
+  | 'v_grunt';
 
 const SFX_FILES: Record<SfxKey, string[]> = {
   pistol: ['/sfx/pistol.ogg', '/sfx/pistol_2.ogg'],
@@ -29,12 +39,22 @@ const SFX_FILES: Record<SfxKey, string[]> = {
   crash_big: ['/sfx/crash_big.ogg'],
   explosion: ['/sfx/explosion.ogg'],
   ricochet: ['/sfx/ricochet.ogg', '/sfx/ricochet_2.ogg'],
-  step: ['/sfx/step.ogg', '/sfx/step_2.ogg', '/sfx/step_3.ogg'],
+  step: ['/sfx/step.ogg', '/sfx/step_2.ogg', '/sfx/step_3.ogg', '/sfx/step_4.ogg'],
   door: ['/sfx/door.ogg'],
   pickup: ['/sfx/pickup.ogg'],
   cash: ['/sfx/cash.ogg'],
   ui: ['/sfx/ui.ogg'],
-  scream: ['/sfx/scream.ogg', '/sfx/scream_2.ogg'],
+  scream: ['/sfx/scream.ogg', '/sfx/scream_2.ogg', '/sfx/scream_3.ogg'],
+  glass: ['/sfx/glass.ogg'],
+  bodyfall: ['/sfx/bodyfall.ogg'],
+  v_cops: ['/sfx/v_cops.ogg'],
+  v_watch: ['/sfx/v_watch.ogg', '/sfx/v_watch_2.ogg'],
+  v_mycar: ['/sfx/v_mycar.ogg', '/sfx/v_mycar_2.ogg'],
+  v_pursuit: ['/sfx/v_pursuit.ogg', '/sfx/v_pullover.ogg'],
+  v_shots: ['/sfx/v_shots.ogg'],
+  v_freeze: ['/sfx/v_freeze.ogg', '/sfx/v_hands.ogg'],
+  v_help: ['/sfx/v_help.ogg', '/sfx/v_help_2.ogg'],
+  v_grunt: ['/sfx/v_grunt.ogg', '/sfx/v_grunt_2.ogg', '/sfx/v_grunt_3.ogg'],
 };
 
 const RADIO_STATIONS = [
@@ -50,10 +70,22 @@ export class GmmAudio {
   private loadingStarted = false;
   private muted = false;
 
-  // Continuous synthesized channels (engine, Italian two-tone siren, horn, radio)
+  // Multi-harmonic engine (primary + sub-octave + gear shift + tire screech)
   private engineOsc: OscillatorNode | null = null;
+  private engineSubOsc: OscillatorNode | null = null;
   private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
+
+  private screechNode: AudioBufferSourceNode | null = null;
+  private screechFilter: BiquadFilterNode | null = null;
+  private screechGain: GainNode | null = null;
+
+  // Continuous environmental soundscape (Mediterranean sea surf + city murmur + rain patter)
+  private seaGain: GainNode | null = null;
+  private seaFilter: BiquadFilterNode | null = null;
+  private cityGain: GainNode | null = null;
+  private rainGain: GainNode | null = null;
+  private ambientPhase = 0;
 
   private sirenOsc: OscillatorNode | null = null;
   private sirenGain: GainNode | null = null;
@@ -75,7 +107,7 @@ export class GmmAudio {
       try {
         this.ctx = new AudioCtx();
         this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.value = this.muted ? 0 : 0.65;
+        this.masterGain.gain.value = this.muted ? 0 : 0.7;
         this.masterGain.connect(this.ctx.destination);
         this.initContinuousChannels();
       } catch {
@@ -91,24 +123,111 @@ export class GmmAudio {
     }
   }
 
+  private createNoiseBuffer(seconds = 3): AudioBuffer | null {
+    if (!this.ctx) return null;
+    const len = Math.floor(this.ctx.sampleRate * seconds);
+    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      // Pink-ish noise weighting for natural ocean, urban bed, and rain
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.950 * b2 + white * 0.048;
+      data[i] = (b0 + b1 + b2 + white * 0.09) * 0.6;
+    }
+    return buf;
+  }
+
   private initContinuousChannels(): void {
     if (!this.ctx || !this.masterGain) return;
 
-    // Engine channel
+    // 1) Multi-harmonic realistic engine channel
     this.engineOsc = this.ctx.createOscillator();
     this.engineOsc.type = 'sawtooth';
-    this.engineOsc.frequency.value = 55;
+    this.engineOsc.frequency.value = 52;
+    this.engineSubOsc = this.ctx.createOscillator();
+    this.engineSubOsc.type = 'triangle';
+    this.engineSubOsc.frequency.value = 26;
     this.engineFilter = this.ctx.createBiquadFilter();
     this.engineFilter.type = 'lowpass';
-    this.engineFilter.frequency.value = 220;
+    this.engineFilter.frequency.value = 240;
+    this.engineFilter.Q.value = 2.1;
     this.engineGain = this.ctx.createGain();
     this.engineGain.gain.value = 0;
     this.engineOsc.connect(this.engineFilter);
+    this.engineSubOsc.connect(this.engineFilter);
     this.engineFilter.connect(this.engineGain);
     this.engineGain.connect(this.masterGain);
     this.engineOsc.start();
+    this.engineSubOsc.start();
 
-    // Italian two-tone police siren (Polizia / Carabinieri alternating 466 Hz / 622 Hz)
+    // 2) Spatial Ambient Noise Beds (Sea Surf + Naples City Murmur + Rain + Tire Screech)
+    const noiseBuf = this.createNoiseBuffer(4);
+    if (noiseBuf) {
+      // Sea waves
+      const seaSrc = this.ctx.createBufferSource();
+      seaSrc.buffer = noiseBuf;
+      seaSrc.loop = true;
+      this.seaFilter = this.ctx.createBiquadFilter();
+      this.seaFilter.type = 'lowpass';
+      this.seaFilter.frequency.value = 340;
+      this.seaGain = this.ctx.createGain();
+      this.seaGain.gain.value = 0;
+      seaSrc.connect(this.seaFilter);
+      this.seaFilter.connect(this.seaGain);
+      this.seaGain.connect(this.masterGain);
+      seaSrc.start();
+
+      // City urban murmur
+      const citySrc = this.ctx.createBufferSource();
+      citySrc.buffer = noiseBuf;
+      citySrc.loop = true;
+      const cityFilter = this.ctx.createBiquadFilter();
+      cityFilter.type = 'bandpass';
+      cityFilter.frequency.value = 180;
+      cityFilter.Q.value = 0.8;
+      this.cityGain = this.ctx.createGain();
+      this.cityGain.gain.value = 0;
+      citySrc.connect(cityFilter);
+      cityFilter.connect(this.cityGain);
+      this.cityGain.connect(this.masterGain);
+      citySrc.start();
+
+      // Rain patter
+      const rainSrc = this.ctx.createBufferSource();
+      rainSrc.buffer = noiseBuf;
+      rainSrc.loop = true;
+      const rainFilter = this.ctx.createBiquadFilter();
+      rainFilter.type = 'highpass';
+      rainFilter.frequency.value = 950;
+      this.rainGain = this.ctx.createGain();
+      this.rainGain.gain.value = 0;
+      rainSrc.connect(rainFilter);
+      rainFilter.connect(this.rainGain);
+      this.rainGain.connect(this.masterGain);
+      rainSrc.start();
+
+      // Tire drift screech
+      this.screechNode = this.ctx.createBufferSource();
+      this.screechNode.buffer = noiseBuf;
+      this.screechNode.loop = true;
+      this.screechFilter = this.ctx.createBiquadFilter();
+      this.screechFilter.type = 'bandpass';
+      this.screechFilter.frequency.value = 1850;
+      this.screechFilter.Q.value = 7.5;
+      this.screechGain = this.ctx.createGain();
+      this.screechGain.gain.value = 0;
+      this.screechNode.connect(this.screechFilter);
+      this.screechFilter.connect(this.screechGain);
+      this.screechGain.connect(this.masterGain);
+      this.screechNode.start();
+    }
+
+    // 3) Italian two-tone police siren (Polizia / Carabinieri alternating 466 Hz / 622 Hz)
     this.sirenOsc = this.ctx.createOscillator();
     this.sirenOsc.type = 'triangle';
     this.sirenOsc.frequency.value = 466;
@@ -118,7 +237,7 @@ export class GmmAudio {
     this.sirenGain.connect(this.masterGain);
     this.sirenOsc.start();
 
-    // Dual-tone Italian car horn
+    // 4) Dual-tone Italian car horn
     this.hornOsc1 = this.ctx.createOscillator();
     this.hornOsc2 = this.ctx.createOscillator();
     this.hornOsc1.type = 'sawtooth';
@@ -164,7 +283,7 @@ export class GmmAudio {
   public toggleMute(): boolean {
     this.muted = !this.muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.65, this.ctx.currentTime, 0.03);
+      this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 0.7, this.ctx.currentTime, 0.03);
     }
     return this.muted;
   }
@@ -236,6 +355,13 @@ export class GmmAudio {
     isVespa: boolean,
     hornHeld: boolean,
     sirenIntensity: number,
+    env?: {
+      seaProximity?: number; // 0..1 near Lungomare/Golfo/Isole
+      rainIntensity?: number; // 0..1
+      driftSlip?: number; // 0..1 tire screech intensity
+      isBus?: boolean;
+      isSport?: boolean;
+    },
   ): void {
     if (!this.ctx || !this.masterGain || !this.engineGain || !this.engineOsc || !this.engineFilter) return;
     const now = this.ctx.currentTime;
@@ -244,27 +370,62 @@ export class GmmAudio {
       this.engineGain.gain.setTargetAtTime(0, now, 0.05);
       this.sirenGain?.gain.setTargetAtTime(0, now, 0.05);
       this.hornGain?.gain.setTargetAtTime(0, now, 0.03);
+      this.seaGain?.gain.setTargetAtTime(0, now, 0.1);
+      this.cityGain?.gain.setTargetAtTime(0, now, 0.1);
+      this.rainGain?.gain.setTargetAtTime(0, now, 0.1);
+      this.screechGain?.gain.setTargetAtTime(0, now, 0.05);
       return;
     }
 
-    // Engine RPM (Vespa has higher buzzing 2-stroke pitch!)
+    // Spatial ambient beds (Mediterranean Sea Surf + Urban City Bed + Rain)
+    this.ambientPhase += dt;
+    const seaProx = Math.max(0, Math.min(1, env?.seaProximity ?? 0.35));
+    const waveSwell = 0.65 + 0.35 * Math.sin(this.ambientPhase * 0.55);
+    if (this.seaGain && this.seaFilter) {
+      this.seaGain.gain.setTargetAtTime(seaProx * 0.08 * waveSwell, now, 0.15);
+      this.seaFilter.frequency.setTargetAtTime(240 + waveSwell * 220, now, 0.15);
+    }
+    if (this.cityGain) {
+      this.cityGain.gain.setTargetAtTime(0.038 * (1 - seaProx * 0.35), now, 0.2);
+    }
+    if (this.rainGain) {
+      const rain = Math.max(0, Math.min(1, env?.rainIntensity ?? 0));
+      this.rainGain.gain.setTargetAtTime(rain * 0.09, now, 0.15);
+    }
+
+    // Engine RPM with realistic multi-gear step modulation!
     if (inCar) {
-      const baseHz = isVespa ? 92 : 44;
-      const spanHz = isVespa ? 150 : 105;
-      const targetFreq = baseHz + Math.min(1, Math.abs(speedRatio)) * spanHz;
+      const clampedSpd = Math.min(1, Math.abs(speedRatio));
+      // Simulate 4-speed gearbox sawtooth RPM curve
+      const gearFrac = isVespa ? clampedSpd : (clampedSpd * 3.6) % 1;
+      const baseHz = isVespa ? 92 : env?.isBus ? 34 : env?.isSport ? 56 : 44;
+      const spanHz = isVespa ? 155 : env?.isBus ? 58 : env?.isSport ? 148 : 98;
+      const targetFreq = baseHz + (clampedSpd * 0.45 + gearFrac * 0.55) * spanHz;
       this.engineOsc.type = isVespa ? 'square' : 'sawtooth';
-      this.engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.06);
-      this.engineFilter.frequency.setTargetAtTime(isVespa ? 520 : 260 + speedRatio * 340, now, 0.06);
-      this.engineGain.gain.setTargetAtTime(isVespa ? 0.055 : 0.09, now, 0.08);
+      this.engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.055);
+      this.engineSubOsc?.frequency.setTargetAtTime(targetFreq * 0.5, now, 0.055);
+      this.engineFilter.frequency.setTargetAtTime(
+        isVespa ? 540 : (env?.isSport ? 360 : 240) + clampedSpd * 420,
+        now,
+        0.055,
+      );
+      this.engineGain.gain.setTargetAtTime(isVespa ? 0.055 : env?.isSport ? 0.105 : 0.085, now, 0.08);
     } else {
       this.engineGain.gain.setTargetAtTime(0, now, 0.08);
+    }
+
+    // Tire screech on handbrake drift / sharp high-speed turn
+    if (this.screechGain && this.screechFilter) {
+      const slip = inCar ? Math.max(0, Math.min(1, env?.driftSlip ?? 0)) : 0;
+      this.screechGain.gain.setTargetAtTime(slip * 0.085, now, 0.04);
+      this.screechFilter.frequency.setTargetAtTime(1600 + slip * 500, now, 0.05);
     }
 
     // Horn
     if (this.hornGain && this.hornOsc1 && this.hornOsc2) {
       const wantHorn = inCar && hornHeld;
-      this.hornOsc1.frequency.setTargetAtTime(isVespa ? 580 : 415, now, 0.02);
-      this.hornOsc2.frequency.setTargetAtTime(isVespa ? 740 : 523, now, 0.02);
+      this.hornOsc1.frequency.setTargetAtTime(isVespa ? 580 : env?.isBus ? 260 : 415, now, 0.02);
+      this.hornOsc2.frequency.setTargetAtTime(isVespa ? 740 : env?.isBus ? 328 : 523, now, 0.02);
       this.hornGain.gain.setTargetAtTime(wantHorn ? 0.11 : 0, now, 0.02);
     }
 
@@ -280,7 +441,7 @@ export class GmmAudio {
       }
     }
 
-    // Subtle procedural Radio Napoli Mediterranean chord pulse when driving with radio on
+    // Subtle procedural Radio Napoli Mediterranean groove when driving with radio on
     if (inCar && this.radioOn) {
       this.radioBeatTimer -= dt;
       if (this.radioBeatTimer <= 0) {
@@ -292,7 +453,6 @@ export class GmmAudio {
 
   private playRadioNote(step: number): void {
     if (!this.ctx || !this.masterGain) return;
-    // Warm Neapolitan minor-key synth groove (D minor / A7 / G minor / C)
     const chords = [
       [146.83, 220.0, 261.63],
       [130.81, 196.0, 246.94],
@@ -306,7 +466,7 @@ export class GmmAudio {
     const g = this.ctx.createGain();
     osc.type = this.radioIdx === 1 ? 'sine' : 'triangle';
     osc.frequency.setValueAtTime(freq, now);
-    g.gain.setValueAtTime(0.045, now);
+    g.gain.setValueAtTime(0.042, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
     osc.connect(g);
     g.connect(this.masterGain);
@@ -317,6 +477,8 @@ export class GmmAudio {
   public dispose(): void {
     try {
       this.engineOsc?.stop();
+      this.engineSubOsc?.stop();
+      this.screechNode?.stop();
       this.sirenOsc?.stop();
       this.hornOsc1?.stop();
       this.hornOsc2?.stop();
