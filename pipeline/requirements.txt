@@ -1,0 +1,8 @@
+# Open-Source Geospatial Pipeline Python Dependencies (No proprietary SDKs)
+# Install: pip install -r pipeline/requirements.txt
+# System binaries required: osmium-tool, gdal-bin (ogr2ogr, gdalbuildvrt, gdalwarp),
+# tippecanoe, docker (for OSRM), node/npx (for @gltf-transform/cli)
+duckdb>=1.1.0
+pyproj>=3.6.1
+shapely>=2.0.6
+numpy>=1.26.4
